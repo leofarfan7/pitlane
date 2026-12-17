@@ -1,4 +1,4 @@
-.PHONY: fmt lint test test-integration build check
+.PHONY: fmt lint test test-integration test-race build check
 fmt:
 	cargo fmt --all
 
@@ -11,6 +11,10 @@ test:
 
 test-integration:
 	cargo test --locked --test '*'
+
+# Bounded repeated contention between real processes.
+test-race:
+	cargo test --locked --test run -- --ignored --exact repeated_contention_never_overlaps
 
 build:
 	cargo build --locked --release

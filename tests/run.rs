@@ -507,22 +507,51 @@ fn ignored_hangup_stays_ignored_for_the_command() {
     assert_ne!(output.status.signal(), Some(SIGHUP));
 }
 
-/// Documents a known limit: if the supervisor dies abruptly, the kernel
-/// releases the lane even though its command may still be running.
+/// The command inherits the lane, so a supervisor that dies abruptly does not
+/// let a waiter start alongside the orphaned command.
 #[test]
-fn killed_supervisor_releases_the_lane_while_its_command_survives() {
+fn killed_supervisor_keeps_the_lane_until_its_command_exits() {
     let fx = Fixture::new();
     let mut holder = spawn(fx.run_helper(&[], "holder", true));
     wait_for_path(&fx.marker("holder.entered"));
 
     send_signal(holder.pid(), "KILL");
     assert_eq!(holder.wait().signal(), Some(SIGKILL));
-    assert!(fx.probe().status.success());
-    assert!(!fx.marker("holder.exited").exists());
+    assert_eq!(fx.probe().status.code(), Some(BUSY));
 
-    // Let the orphaned helper finish so the test leaves nothing behind.
+    let mut waiter = spawn(fx.run_helper(&[], "waiter", false));
+    waiter.wait_for_stderr("waiting for the default lane");
+    assert!(!fx.marker("waiter.entered").exists());
+
     fx.release("holder");
-    wait_for_path(&fx.marker("holder.exited"));
+    assert!(waiter.wait().success());
+    assert!(fx.marker("holder.exited").exists());
+    fx.assert_no_overlap();
+}
+
+/// A background process started by the command inherits the lane descriptor
+/// too, but must not keep the lane once the command itself has exited.
+#[test]
+fn background_process_does_not_keep_the_lane() {
+    let fx = Fixture::new();
+    let script = r#""$1" --exact helper_child --nocapture --quiet </dev/null >/dev/null 2>&1 &"#;
+    let mut command = sh(&fx, script);
+    command
+        .arg(std::env::current_exe().expect("test binary path"))
+        .env(HELPER_DIR, &fx.markers)
+        .env(HELPER_NAME, "daemon")
+        .env(HELPER_HOLD, "1")
+        .stdout(Stdio::null());
+    let mut supervisor = spawn(command);
+    assert!(supervisor.wait().success());
+    wait_for_path(&fx.marker("daemon.entered"));
+
+    assert!(fx.probe().status.success());
+    assert!(!fx.marker("daemon.exited").exists());
+
+    // Let the background helper finish so the test leaves nothing behind.
+    fx.release("daemon");
+    wait_for_path(&fx.marker("daemon.exited"));
 }
 
 /// Bounded stress run for `make test-race`.

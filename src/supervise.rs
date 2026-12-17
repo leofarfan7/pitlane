@@ -1,10 +1,17 @@
 //! Runs the command as a child while this process keeps holding the lane.
 //!
-//! The lock descriptor is close-on-exec, so the command and its descendants
-//! never hold the lane themselves; the lane is released exactly when this
-//! supervisor exits. Known limit: if the supervisor is killed abruptly
-//! (SIGKILL, crash), the kernel releases the lane while the command may keep
-//! running, and a waiter can then overlap with it.
+//! The command inherits the lock descriptor. Both descriptors share one open
+//! file description, and the `flock` belongs to it, so the lane stays held
+//! while either the supervisor or the command is alive. If the supervisor is
+//! killed abruptly, the orphaned command keeps the lane until it exits.
+//!
+//! Background processes started by the command inherit the descriptor as
+//! well. After the command exits, the supervisor unlocks the shared open
+//! file description explicitly, which releases the lane for every copy, so
+//! a leftover background process never keeps the lane. Residual limits: a
+//! command that closes the descriptor does not keep the lane after the
+//! supervisor dies, and if the supervisor dies, background processes holding
+//! the descriptor keep the lane until they exit.
 //!
 //! Signals while the command runs:
 //! - SIGINT, SIGQUIT, SIGHUP normally reach the whole foreground process
@@ -14,6 +21,8 @@
 //! - Signals inherited as ignored stay ignored for both processes.
 
 use std::ffi::{OsString, c_int};
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -39,7 +48,7 @@ pub enum Outcome {
     NotStarted(u8),
 }
 
-pub fn run(program: &OsString, args: &[OsString]) -> Outcome {
+pub fn run(lane: &File, program: &OsString, args: &[OsString]) -> Outcome {
     for sig in [sys::SIGINT, sys::SIGQUIT, sys::SIGHUP, sys::SIGTERM] {
         sys::handle_unless_ignored(sig, on_signal);
     }
@@ -51,6 +60,10 @@ pub fn run(program: &OsString, args: &[OsString]) -> Outcome {
         return Outcome::NotStarted(128 + early as u8);
     }
 
+    if let Err(err) = sys::inherit_on_exec(lane.as_raw_fd()) {
+        eprintln!("pitlane: cannot pass the lane to the command: {err}");
+        return Outcome::NotStarted(70);
+    }
     let mut child = match Command::new(program).args(args).spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -74,8 +87,16 @@ pub fn run(program: &OsString, args: &[OsString]) -> Outcome {
 
     // std retries the wait on EINTR, so handled signals do not end it early.
     match child.wait() {
-        Ok(status) => Outcome::Exited(status),
+        Ok(status) => {
+            // Release before exiting so copies of the descriptor left in
+            // background processes do not keep the lane.
+            if let Err(err) = lane.unlock() {
+                eprintln!("pitlane: cannot release the lane: {err}");
+            }
+            Outcome::Exited(status)
+        }
         Err(err) => {
+            // The command may still be running; its copy keeps the lane.
             eprintln!("pitlane: lost track of the command: {err}");
             Outcome::NotStarted(70)
         }

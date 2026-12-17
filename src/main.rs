@@ -95,8 +95,7 @@ fn acquire(lane: &str) -> std::io::Result<lane::Acquire> {
 
 fn run(args: RunArgs) -> ExitCode {
     let lane = lane::DEFAULT_LANE;
-    // Held until the process exits; the kernel then releases the lane.
-    let _lock = match acquire(lane) {
+    let lock = match acquire(lane) {
         Ok(lane::Acquire::Held(file)) => file,
         Ok(lane::Acquire::Busy(_)) if args.no_wait => {
             eprintln!("pitlane: the {lane} lane is busy");
@@ -116,7 +115,7 @@ fn run(args: RunArgs) -> ExitCode {
             return ExitCode::from(COORDINATION_ERROR);
         }
     };
-    match supervise::run(&args.program, &args.args) {
+    match supervise::run(&lock, &args.program, &args.args) {
         supervise::Outcome::Exited(status) => ExitCode::from(supervise::exit_like(status)),
         supervise::Outcome::NotStarted(code) => ExitCode::from(code),
     }

@@ -37,7 +37,7 @@ Pitlane creates the directory with mode 0700. It refuses to use the directory if
 
 The lane is a kernel advisory lock (`flock`) on a local filesystem. The kernel releases it whenever the holding process exits, so routine failures never leave a stale lock, and lock files are never deleted. Waiters are not served in FIFO order yet: any waiter may enter next.
 
-Pitlane supervises the command. It holds the lock, runs the command as a child process and waits for it. The lock descriptor is close-on-exec, so the command and its descendants do not hold the lane.
+Pitlane supervises the command. It holds the lock, runs the command as a child process and waits for it. The command inherits a copy of the lock descriptor. Both copies share one open file description, which owns the `flock`, so the lane stays held while either the supervisor or the command is alive. When the command exits, the supervisor unlocks the open file description before it exits itself. This releases the lane for every copy, so background processes that the command started and that inherited the descriptor do not keep the lane.
 
 | Event | Outcome |
 | --- | --- |
@@ -47,8 +47,14 @@ Pitlane supervises the command. It holds the lock, runs the command as a child p
 | SIGTERM sent to the supervisor alone | Forwarded to the command. The supervisor waits for it and reports its status |
 | A signal the caller ignores, as under `nohup` | It stays ignored for the supervisor and the command |
 | SIGINT, SIGQUIT or SIGHUP sent to the supervisor alone | Not forwarded. The supervisor keeps waiting for the command |
+| Supervisor killed abruptly, for example by SIGKILL, while the command runs | The command keeps the lane until it exits. Waiters keep waiting |
 
-**Known limit.** If the supervisor itself dies abruptly, for example from SIGKILL or a crash, the kernel releases the lane while the command may keep running. A waiter can then start alongside the orphaned command. `killed_supervisor_releases_the_lane_while_its_command_survives` documents this. Closing this gap requires a design decision, such as passing the lock to the child or adding a liveness record, and is tracked as follow-up work.
+**Known limits.** These apply only after the supervisor has died abruptly, because the supervisor then cannot unlock:
+
+- A command that closes inherited descriptors, as some daemons do, releases the lane early. A waiter can then start alongside it.
+- Background processes that the command started keep the lane until they exit or close the descriptor, even after the command itself exits. Stopping them releases the lane. No lock file has to be deleted.
+
+The descriptor is passed under whatever number it has. It is not advertised to the command, and commands should not rely on it.
 
 ## Not yet implemented
 

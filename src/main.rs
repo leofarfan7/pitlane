@@ -1,8 +1,10 @@
 mod lane;
+mod queue;
 mod supervise;
 mod sys;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const HELP: &str = "Pitlane (development preview)
@@ -82,7 +84,7 @@ fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Cli, String> {
     }))
 }
 
-fn acquire(lane: &str) -> std::io::Result<lane::Acquire> {
+fn state_dir() -> std::io::Result<PathBuf> {
     let dir = lane::state_dir()?;
     lane::prepare_state_dir(&dir).map_err(|err| {
         std::io::Error::new(
@@ -90,22 +92,23 @@ fn acquire(lane: &str) -> std::io::Result<lane::Acquire> {
             format!("state directory {}: {err}", dir.display()),
         )
     })?;
-    lane::try_acquire(&dir, lane)
+    Ok(dir)
 }
 
 fn run(args: RunArgs) -> ExitCode {
     let lane = lane::DEFAULT_LANE;
-    let lock = match acquire(lane) {
-        Ok(lane::Acquire::Held(file)) => Some(file),
-        Ok(lane::Acquire::Nested) => None,
-        Ok(lane::Acquire::Busy(_)) if args.no_wait => {
+    let acquired = state_dir().and_then(|dir| Ok((lane::try_acquire(&dir, lane)?, dir)));
+    let lock = match acquired {
+        Ok((lane::Acquire::Held(file), _)) => Some(file),
+        Ok((lane::Acquire::Nested, _)) => None,
+        Ok((lane::Acquire::Busy(_), _)) if args.no_wait => {
             eprintln!("pitlane: the {lane} lane is busy");
             return ExitCode::from(BUSY);
         }
-        Ok(lane::Acquire::Busy(file)) => {
-            eprintln!("pitlane: waiting for the {lane} lane");
-            if let Err(err) = file.lock() {
-                eprintln!("pitlane: cannot lock the {lane} lane: {err}");
+        Ok((lane::Acquire::Busy(file), dir)) => {
+            let announce = || eprintln!("pitlane: waiting for the {lane} lane");
+            if let Err(err) = queue::wait(&dir, lane, &file, announce) {
+                eprintln!("pitlane: cannot wait for the {lane} lane: {err}");
                 return ExitCode::from(COORDINATION_ERROR);
             }
             eprintln!("pitlane: acquired the {lane} lane");

@@ -171,9 +171,9 @@ fn wait_for_path(path: &Path) {
 }
 
 fn send_signal(pid: u32, signal: &str) {
-    let status = Command::new("kill")
-        .arg(format!("-{signal}"))
-        .arg(pid.to_string())
+    // The shell builtin, because minimal Linux images lack a kill executable.
+    let status = Command::new("/bin/sh")
+        .args(["-c", r#"kill -"$1" "$2""#, "sh", signal, &pid.to_string()])
         .status()
         .expect("run kill");
     assert!(status.success(), "kill -{signal} {pid} failed");
@@ -476,8 +476,13 @@ fn interrupting_the_process_group_waits_for_the_command() {
 
     // Ctrl-C reaches the whole foreground group. The supervisor survives,
     // waits for the command and reports the command's own exit status.
-    let status = Command::new("kill")
-        .args(["-s", "INT", "--", &format!("-{}", holder.pid())])
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"kill -s INT -- "-$1""#,
+            "sh",
+            &holder.pid().to_string(),
+        ])
         .status()
         .expect("signal process group");
     assert!(status.success());
@@ -704,6 +709,192 @@ fn copied_lane_variable_does_not_grant_the_lane() {
 
     fx.release("holder");
     assert!(holder.wait().success());
+}
+
+/// Spawns holding helpers one at a time, each queued before the next starts.
+fn queue_waiters(fx: &Fixture, names: &[&str]) -> Vec<Proc> {
+    names
+        .iter()
+        .map(|name| {
+            let waiter = spawn(fx.run_helper(&[], name, true));
+            waiter.wait_for_stderr("waiting");
+            waiter
+        })
+        .collect()
+}
+
+/// Waits until one of `names` enters and returns it. Every helper holds the
+/// lane, so at most one of them can have entered.
+fn next_entered(fx: &Fixture, names: &[&str]) -> String {
+    let start = Instant::now();
+    loop {
+        let entered: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| fx.marker(&format!("{name}.entered")).exists())
+            .collect();
+        match entered[..] {
+            [] => {}
+            [name] => return name.to_string(),
+            _ => panic!("several entered at once: {entered:?}"),
+        }
+        assert!(start.elapsed() < DEADLINE, "none of {names:?} entered");
+        thread::sleep(POLL);
+    }
+}
+
+fn queue_dir(fx: &Fixture) -> PathBuf {
+    fx.state.join("default.queue")
+}
+
+fn tickets(fx: &Fixture) -> Vec<PathBuf> {
+    let mut tickets: Vec<PathBuf> = fs::read_dir(queue_dir(fx))
+        .expect("read queue directory")
+        .map(|entry| entry.expect("queue entry").path())
+        .filter(|path| path.extension() == Some(OsStr::new("ticket")))
+        .collect();
+    tickets.sort();
+    tickets
+}
+
+#[test]
+fn waiters_start_in_registration_order() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let names = ["w0", "w1", "w2", "w3", "w4"];
+    let mut waiters = queue_waiters(&fx, &names);
+
+    fx.release("holder");
+    assert!(holder.wait().success());
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(next_entered(&fx, &names[i..]), *name);
+        fx.release(name);
+        assert!(waiters[i].wait().success());
+    }
+    fx.assert_no_overlap();
+}
+
+#[test]
+fn newcomers_do_not_overtake_a_waiter_at_handoff() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut first = spawn(fx.run_helper(&[], "first", true));
+    first.wait_for_stderr("waiting");
+
+    // A stopped waiter cannot take the lane, so the handoff stays open: the
+    // lane is free while a waiter is still first in line.
+    send_signal(first.pid(), "STOP");
+    fx.release("holder");
+    assert!(holder.wait().success());
+    let busy = fx.probe();
+    assert_eq!(busy.status.code(), Some(BUSY));
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("busy"));
+    let mut second = spawn(fx.run_helper(&[], "second", true));
+    second.wait_for_stderr("waiting");
+
+    send_signal(first.pid(), "CONT");
+    assert_eq!(next_entered(&fx, &["first", "second"]), "first");
+    fx.release("first");
+    assert!(first.wait().success());
+    wait_for_path(&fx.marker("second.entered"));
+    fx.release("second");
+    assert!(second.wait().success());
+    fx.assert_no_overlap();
+}
+
+#[test]
+fn killed_waiters_are_skipped_in_order() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut waiters = queue_waiters(&fx, &["a", "b", "c", "d"]);
+
+    // b dies while waiting behind a.
+    send_signal(waiters[1].pid(), "KILL");
+    assert_eq!(waiters[1].wait().signal(), Some(SIGKILL));
+    // a dies at the handoff: the lane is free and a is first in line.
+    send_signal(waiters[0].pid(), "STOP");
+    fx.release("holder");
+    assert!(holder.wait().success());
+    send_signal(waiters[0].pid(), "KILL");
+    assert_eq!(waiters[0].wait().signal(), Some(SIGKILL));
+
+    assert_eq!(next_entered(&fx, &["c", "d"]), "c");
+    fx.release("c");
+    assert!(waiters[2].wait().success());
+    wait_for_path(&fx.marker("d.entered"));
+    fx.release("d");
+    assert!(waiters[3].wait().success());
+    assert!(!fx.marker("a.entered").exists());
+    assert!(!fx.marker("b.entered").exists());
+    assert!(tickets(&fx).is_empty());
+    fx.assert_no_overlap();
+}
+
+#[test]
+fn queued_tickets_are_private_and_empty() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut waiters = queue_waiters(&fx, &["q0", "q1"]);
+
+    let mode = fs::metadata(queue_dir(&fx)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let queued = tickets(&fx);
+    assert_eq!(queued.len(), 2);
+    for ticket in &queued {
+        let meta = fs::symlink_metadata(ticket).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.len(), 0, "{}", ticket.display());
+    }
+
+    fx.release("holder");
+    assert!(holder.wait().success());
+    for (waiter, name) in waiters.iter_mut().zip(["q0", "q1"]) {
+        wait_for_path(&fx.marker(&format!("{name}.entered")));
+        fx.release(name);
+        assert!(waiter.wait().success());
+    }
+    assert!(tickets(&fx).is_empty());
+}
+
+#[test]
+fn stale_and_malformed_queue_entries_are_skipped() {
+    let fx = Fixture::new();
+    let queue = queue_dir(&fx);
+    fs::create_dir_all(&queue).unwrap();
+    for dir in [&fx.state, &queue] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let abandoned = queue.join("00000000000000000001.ticket");
+    fs::write(&abandoned, b"").unwrap();
+    fs::create_dir(queue.join("00000000000000000002.ticket")).unwrap();
+    std::os::unix::fs::symlink(
+        fx.marker("elsewhere"),
+        queue.join("00000000000000000003.ticket"),
+    )
+    .unwrap();
+    fs::write(queue.join("not-a-number.ticket"), b"").unwrap();
+    fs::write(queue.join("unrelated"), b"junk").unwrap();
+
+    assert!(fx.probe().status.success());
+    assert!(!abandoned.exists());
+
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut waiters = queue_waiters(&fx, &["x", "y"]);
+    fx.release("holder");
+    assert!(holder.wait().success());
+    for (i, name) in ["x", "y"].iter().enumerate() {
+        assert_eq!(next_entered(&fx, &["x", "y"][i..]), *name);
+        fx.release(name);
+        assert!(waiters[i].wait().success());
+    }
+    assert!(!fx.marker("elsewhere").exists());
+    fx.assert_no_overlap();
 }
 
 /// Bounded stress run for `make test-race`.

@@ -13,6 +13,9 @@
 //! supervisor dies, and if the supervisor dies, background processes holding
 //! the descriptor keep the lane until they exit.
 //!
+//! A nested run has no lock of its own. It supervises its command the same
+//! way inside its owner's turn and leaves the lane to that owner.
+//!
 //! Signals while the command runs:
 //! - SIGINT, SIGQUIT, SIGHUP normally reach the whole foreground process
 //!   group, so the command already receives them. The supervisor survives
@@ -22,12 +25,11 @@
 
 use std::ffi::{OsString, c_int};
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use crate::sys;
+use crate::{lane, sys};
 
 static CHILD_PID: AtomicI32 = AtomicI32::new(0);
 static RECEIVED: AtomicI32 = AtomicI32::new(0);
@@ -48,7 +50,9 @@ pub enum Outcome {
     NotStarted(u8),
 }
 
-pub fn run(lane: &File, program: &OsString, args: &[OsString]) -> Outcome {
+/// Runs the command. `owned` is the lock when this process owns the lane,
+/// and `None` for a nested run inside an ancestor's turn.
+pub fn run(owned: Option<&File>, program: &OsString, args: &[OsString]) -> Outcome {
     for sig in [sys::SIGINT, sys::SIGQUIT, sys::SIGHUP, sys::SIGTERM] {
         sys::handle_unless_ignored(sig, on_signal);
     }
@@ -60,11 +64,18 @@ pub fn run(lane: &File, program: &OsString, args: &[OsString]) -> Outcome {
         return Outcome::NotStarted(128 + early as u8);
     }
 
-    if let Err(err) = sys::inherit_on_exec(lane.as_raw_fd()) {
-        eprintln!("pitlane: cannot pass the lane to the command: {err}");
-        return Outcome::NotStarted(70);
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(lock) = owned {
+        match lane::lend(lock) {
+            Ok(fd) => command.env(lane::LANE_FD_VAR, fd),
+            Err(err) => {
+                eprintln!("pitlane: cannot pass the lane to the command: {err}");
+                return Outcome::NotStarted(70);
+            }
+        };
     }
-    let mut child = match Command::new(program).args(args).spawn() {
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
             let code = if err.kind() == std::io::ErrorKind::NotFound {
@@ -90,7 +101,7 @@ pub fn run(lane: &File, program: &OsString, args: &[OsString]) -> Outcome {
         Ok(status) => {
             // Release before exiting so copies of the descriptor left in
             // background processes do not keep the lane.
-            if let Err(err) = lane.unlock() {
+            if let Some(Err(err)) = owned.map(lane::release) {
                 eprintln!("pitlane: cannot release the lane: {err}");
             }
             Outcome::Exited(status)

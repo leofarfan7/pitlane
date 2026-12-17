@@ -11,7 +11,7 @@ pitlane -- <command> [args...]
 
 Runs `<command>` once the default lane is free. Pitlane does not use a shell. It executes the argument vector directly, and a bare command name is resolved through `PATH`. Arguments may contain spaces, empty strings or non-UTF-8 bytes. Every argument after the command name is passed through, including later `--` and `--no-wait`. Options must come before the command.
 
-The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane writes nothing when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr.
+The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds one variable, `PITLANE_LANE_FD`, described under [Nested runs](#nested-runs). Pitlane writes nothing when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr.
 
 ### Exit status
 
@@ -54,8 +54,22 @@ Pitlane supervises the command. It holds the lock, runs the command as a child p
 - A command that closes inherited descriptors, as some daemons do, releases the lane early. A waiter can then start alongside it.
 - Background processes that the command started keep the lane until they exit or close the descriptor, even after the command itself exits. Stopping them releases the lane. No lock file has to be deleted.
 
-The descriptor is passed under whatever number it has. It is not advertised to the command, and commands should not rely on it.
+## Nested runs
+
+A `pitlane run` started inside another one on the same lane runs its command at once, inside the outer run's turn. For example, a wrapped Make target can call a wrapped test script. The nested run neither waits nor releases the lane. `--no-wait` succeeds in a nested run, and output and exit status work as for any run.
+
+Nested runs are validated against the active owner, never trusted from the environment alone:
+
+- The owner sets `PITLANE_LANE_FD` to the number of the lock descriptor that its command inherits. The variable is internal, and commands should not read or set it.
+- When the lane is busy, a run checks whether that number names a descriptor it inherited. The descriptor must be open on the same lock file and share the open file description of an owner whose command is still running. Only then does the run count as nested.
+- The descriptor is the credential and the variable only names it. A variable copied into a process that did not inherit the descriptor, such as a saved environment or a new shell, grants nothing. Such a run waits like any other, even if it opens the lock file itself.
+- The owner marks its descriptor stale before it releases the lane. A background process that kept the descriptor after its owner finished therefore queues behind a new owner like anyone else.
+- When the lane is free, a run takes it normally whatever the variable says.
+
+Nested runs share the owner's turn. Runs that the command starts in parallel, for example under `make -j`, do not wait for each other. Commands from other owners never overlap with them. A nested run that is still running in the background when the owner's command exits loses the lane like any other background process, so a waiter can start alongside it.
+
+The variable holds only a descriptor number, so it has nothing secret to leak. Even so, future status output will not show it. Only the default lane exists today. Nesting across different lanes will be specified together with named lanes.
 
 ## Not yet implemented
 
-FIFO fairness, `--timeout`, `--label`, `status`, `watch`, `doctor`, named lanes and nested runs. Running `pitlane run` inside another `pitlane run` on the same lane deadlocks today.
+FIFO fairness, `--timeout`, `--label`, `status`, `watch`, `doctor` and named lanes.

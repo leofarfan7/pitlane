@@ -96,7 +96,8 @@ fn acquire(lane: &str) -> std::io::Result<lane::Acquire> {
 fn run(args: RunArgs) -> ExitCode {
     let lane = lane::DEFAULT_LANE;
     let lock = match acquire(lane) {
-        Ok(lane::Acquire::Held(file)) => file,
+        Ok(lane::Acquire::Held(file)) => Some(file),
+        Ok(lane::Acquire::Nested) => None,
         Ok(lane::Acquire::Busy(_)) if args.no_wait => {
             eprintln!("pitlane: the {lane} lane is busy");
             return ExitCode::from(BUSY);
@@ -108,14 +109,14 @@ fn run(args: RunArgs) -> ExitCode {
                 return ExitCode::from(COORDINATION_ERROR);
             }
             eprintln!("pitlane: acquired the {lane} lane");
-            file
+            Some(file)
         }
         Err(err) => {
             eprintln!("pitlane: cannot use the {lane} lane: {err}");
             return ExitCode::from(COORDINATION_ERROR);
         }
     };
-    match supervise::run(&lock, &args.program, &args.args) {
+    match supervise::run(lock.as_ref(), &args.program, &args.args) {
         supervise::Outcome::Exited(status) => ExitCode::from(supervise::exit_like(status)),
         supervise::Outcome::NotStarted(code) => ExitCode::from(code),
     }

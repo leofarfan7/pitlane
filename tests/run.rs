@@ -554,6 +554,158 @@ fn background_process_does_not_keep_the_lane() {
     wait_for_path(&fx.marker("daemon.exited"));
 }
 
+/// Runs `script` under an owning `pitlane run`, with `$1` set to the pitlane
+/// binary, `$2` to this test binary and `$3` to the marker directory.
+fn owner_script(fx: &Fixture, script: &str) -> Command {
+    let mut command = sh(fx, script);
+    command
+        .arg(env!("CARGO_BIN_EXE_pitlane"))
+        .arg(std::env::current_exe().expect("test binary path"))
+        .arg(&fx.markers)
+        .env(HELPER_DIR, &fx.markers)
+        .stdout(Stdio::null());
+    command
+}
+
+/// Shell function that waits for a file with a bounded deadline.
+const SH_WAIT_FOR: &str = r#"wait_for() {
+    i=0
+    while [ ! -e "$1" ]; do
+        i=$((i + 1)); [ "$i" -gt 600 ] && exit 1; sleep 0.05
+    done
+}"#;
+
+/// The issue #6 reproduction: a nested run on the lane its own owner holds
+/// runs at once instead of deadlocking, and leaves the lane with the owner.
+#[test]
+fn nested_runs_share_the_owner_turn() {
+    let fx = Fixture::new();
+    let script = r#"
+        "$1" run -- /bin/sh -c ': > "$1"' sh "$3/first.entered" &&
+        "$1" run --no-wait -- /bin/sh -c ': > "$1"' sh "$3/second.entered" &&
+        "$1" run -- "$1" run -- /bin/sh -c ': > "$1"' sh "$3/deep.entered" &&
+        PITLANE_TEST_HELPER_NAME=owner exec "$2" --exact helper_child --nocapture --quiet
+    "#;
+    let mut command = owner_script(&fx, script);
+    command.env(HELPER_HOLD, "1");
+    let mut owner = spawn(command);
+    wait_for_path(&fx.marker("owner.entered"));
+    for name in ["first", "second", "deep"] {
+        assert!(fx.marker(&format!("{name}.entered")).exists(), "{name}");
+    }
+
+    // The nested runs finished without releasing the owner's lane.
+    assert_eq!(fx.probe().status.code(), Some(BUSY));
+    fx.release("owner");
+    assert!(owner.wait().success());
+    assert!(fx.probe().status.success());
+}
+
+/// Nested runs started in parallel by one owner share its turn: they do not
+/// wait for each other, and nobody else enters meanwhile.
+#[test]
+fn concurrent_nested_runs_share_the_owner_turn() {
+    let fx = Fixture::new();
+    let script = r#"
+        for name in left right; do
+            PITLANE_TEST_HELPER_NAME=$name "$1" run --no-wait -- \
+                "$2" --exact helper_child --nocapture --quiet &
+        done
+        wait
+    "#;
+    let mut command = owner_script(&fx, script);
+    command.env(HELPER_HOLD, "1");
+    let mut owner = spawn(command);
+    wait_for_path(&fx.marker("left.entered"));
+    wait_for_path(&fx.marker("right.entered"));
+    assert_eq!(fx.probe().status.code(), Some(BUSY));
+
+    fx.release("left");
+    fx.release("right");
+    assert!(owner.wait().success());
+    assert!(fx.marker("left.exited").exists());
+    assert!(fx.marker("right.exited").exists());
+    assert!(fx.probe().status.success());
+}
+
+/// A background process keeps the old owner's descriptor and variable after
+/// that owner finished. It must queue behind a new owner like anyone else,
+/// and acquire the lane normally once it is free.
+#[test]
+fn stale_lane_descriptor_does_not_bypass_a_new_owner() {
+    let fx = Fixture::new();
+    let script = format!(
+        r#"(
+            {SH_WAIT_FOR}
+            pitlane=$1 markers=$3
+            attempt() {{
+                wait_for "$markers/$1.go"
+                "$pitlane" run --no-wait -- /bin/sh -c ': > "$1"' sh "$markers/$1.entered"
+                echo $? > "$markers/$1.tmp" && mv "$markers/$1.tmp" "$markers/$1.code"
+            }}
+            attempt busy
+            attempt free
+        ) </dev/null >/dev/null 2>&1 &"#
+    );
+    let mut first = spawn(owner_script(&fx, &script));
+    assert!(first.wait().success());
+
+    let mut second = spawn(fx.run_helper(&[], "second", true));
+    wait_for_path(&fx.marker("second.entered"));
+    fs::write(fx.marker("busy.go"), b"").unwrap();
+    wait_for_path(&fx.marker("busy.code"));
+    assert_eq!(fs::read_to_string(fx.marker("busy.code")).unwrap(), "75\n");
+    assert!(!fx.marker("busy.entered").exists());
+
+    fx.release("second");
+    assert!(second.wait().success());
+    fs::write(fx.marker("free.go"), b"").unwrap();
+    wait_for_path(&fx.marker("free.code"));
+    assert_eq!(fs::read_to_string(fx.marker("free.code")).unwrap(), "0\n");
+    assert!(fx.marker("free.entered").exists());
+    assert!(fx.probe().status.success());
+}
+
+/// The variable alone grants nothing. Copied into a process without the
+/// owner's descriptor, it must not let that process skip the queue, even when
+/// the named descriptor is open on the lock file itself.
+#[test]
+fn copied_lane_variable_does_not_grant_the_lane() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let lock_file = fx.state.join("default.lock");
+
+    let cases = [
+        ("3", "exec 3<&-"),
+        ("3", "exec 3</dev/null"),
+        ("3", r#"exec 3<"$2""#),
+        ("3", r#"exec 3<>"$2""#),
+        ("not-a-number", ":"),
+        ("-1", ":"),
+        ("", ":"),
+    ];
+    for (value, setup) in cases {
+        let script =
+            format!(r#"{setup}; exec "$1" run --no-wait -- /bin/sh -c ': > "$1"' sh "$3""#);
+        let output = Command::new("/bin/sh")
+            .args([OsStr::new("-c"), OsStr::new(&script), OsStr::new("sh")])
+            .arg(env!("CARGO_BIN_EXE_pitlane"))
+            .arg(&lock_file)
+            .arg(fx.marker("bypass.entered"))
+            .env("PITLANE_STATE_DIR", &fx.state)
+            .env("PITLANE_LANE_FD", value)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run with a copied variable");
+        assert_eq!(output.status.code(), Some(BUSY), "{value:?} after {setup}");
+        assert!(!fx.marker("bypass.entered").exists(), "{setup}");
+    }
+
+    fx.release("holder");
+    assert!(holder.wait().success());
+}
+
 /// Bounded stress run for `make test-race`.
 #[test]
 #[ignore = "stress test; run with make test-race"]

@@ -44,6 +44,12 @@ pub fn send(pid: i32, sig: c_int) {
     }
 }
 
+/// Reports whether `fd` is an open descriptor in this process.
+pub fn is_open(fd: RawFd) -> bool {
+    // SAFETY: F_GETFD only inspects the descriptor table; no memory is passed.
+    unsafe { fcntl(fd, F_GETFD) != -1 }
+}
+
 /// Clears close-on-exec on `fd` so that commands started afterwards inherit it.
 pub fn inherit_on_exec(fd: RawFd) -> io::Result<()> {
     // SAFETY: fcntl on a descriptor the caller owns; no memory is passed.

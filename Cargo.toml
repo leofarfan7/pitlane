@@ -1,0 +1,8 @@
+[package]
+name = "pitlane"
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.94"
+description = "Coordinate local workloads across terminals and Git worktrees"
+repository = "https://github.com/leofarfan7/pitlane"
+publish = false

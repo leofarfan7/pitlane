@@ -6,8 +6,8 @@
 //!
 //! - `lock` is the queue lock. It is held only briefly, never while waiting,
 //!   and every read or change of the queue happens under it.
-//! - Each waiter creates `<seq>.ticket`, an empty file, and keeps it locked
-//!   until it holds the lane. `seq` is one more than the highest sequence
+//! - Each waiter creates `<seq>.ticket`, holding its display record (see
+//!   `record`), and keeps it locked until it holds the lane. `seq` is one more than the highest sequence
 //!   number present, so order is fixed by completed registration and creating
 //!   the file publishes it atomically.
 //!
@@ -22,13 +22,17 @@
 //! the lane, then deletes its ticket. A newcomer that finds the lane free
 //! while live tickets exist gives the lane back and queues instead. The lane
 //! lock stays authoritative: tickets only decide who asks for it next.
+//!
+//! `status` reads the queue under the queue lock too, but changes nothing:
+//! it creates no directory and leaves abandoned tickets to the next waiter.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::lane;
+use crate::record::Record;
 
 struct Queue {
     dir: PathBuf,
@@ -45,14 +49,28 @@ impl Queue {
     fn lock(state_dir: &Path, lane: &str) -> io::Result<Self> {
         let dir = state_dir.join(format!("{lane}.queue"));
         lane::prepare_state_dir(&dir).map_err(|err| context(&dir, err))?;
+        Self::lock_dir(dir)
+    }
+
+    /// Locks the queue only if its directory already exists.
+    fn lock_existing(state_dir: &Path, lane: &str) -> io::Result<Option<Self>> {
+        let dir = state_dir.join(format!("{lane}.queue"));
+        match lane::check_dir(&dir) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(context(&dir, err)),
+            Ok(()) => Self::lock_dir(dir).map(Some),
+        }
+    }
+
+    fn lock_dir(dir: PathBuf) -> io::Result<Self> {
         let guard = lane::open_lock_file(&dir.join("lock")).map_err(|err| context(&dir, err))?;
         guard.lock()?;
         Ok(Self { dir, _guard: guard })
     }
 
-    /// Deletes abandoned tickets and returns the live ones in order, along
-    /// with the highest sequence number in use by any entry.
-    fn read(&self) -> io::Result<(Vec<Entry>, u64)> {
+    /// Returns the live tickets in order, along with the highest sequence
+    /// number in use by any entry. Abandoned tickets are deleted if `clean`.
+    fn read(&self, clean: bool) -> io::Result<(Vec<Entry>, u64)> {
         let mut live = Vec::new();
         let mut highest = 0;
         for entry in fs::read_dir(&self.dir)? {
@@ -62,11 +80,12 @@ impl Queue {
             };
             highest = highest.max(seq);
             let path = entry.path();
-            let Ok(file) = open_ticket(&path) else {
+            let Ok(file) = lane::open_existing(&path) else {
                 continue;
             };
             match file.try_lock() {
-                Ok(()) => remove(&path)?,
+                Ok(()) if clean => remove(&path)?,
+                Ok(()) => {}
                 Err(TryLockError::WouldBlock) => live.push(Entry { seq, file }),
                 Err(TryLockError::Error(err)) => return Err(err),
             }
@@ -80,7 +99,19 @@ impl Queue {
 /// cleaned up on the way.
 pub fn has_waiters(state_dir: &Path, lane: &str) -> io::Result<bool> {
     let queue = Queue::lock(state_dir, lane)?;
-    Ok(!queue.read()?.0.is_empty())
+    Ok(!queue.read(true)?.0.is_empty())
+}
+
+/// The records of the live waiters, in order, without changing the queue.
+pub fn waiters(state_dir: &Path, lane: &str) -> io::Result<Vec<Record>> {
+    let Some(queue) = Queue::lock_existing(state_dir, lane)? else {
+        return Ok(Vec::new());
+    };
+    let (live, _) = queue.read(false)?;
+    Ok(live
+        .iter()
+        .map(|entry| Record::read_from(&entry.file))
+        .collect())
 }
 
 /// Queues behind the current waiters and returns once `lane_lock` is locked.
@@ -89,15 +120,16 @@ pub fn wait(
     state_dir: &Path,
     lane: &str,
     lane_lock: &File,
+    record: &Record,
     announce: impl FnOnce(),
 ) -> io::Result<()> {
     let queue = Queue::lock(state_dir, lane)?;
-    let (mut live, highest) = queue.read()?;
+    let (mut live, highest) = queue.read(true)?;
     let seq = highest
         .checked_add(1)
         .ok_or_else(|| io::Error::other("queue sequence exhausted"))?;
     let path = queue.dir.join(format!("{seq:020}.ticket"));
-    let ticket = create_ticket(&path)?;
+    let ticket = create_ticket(&path, record)?;
     let mut queue = Some(queue);
     let mut announce = Some(announce);
     loop {
@@ -113,7 +145,7 @@ pub fn wait(
             None => break,
         }
         let reread = Queue::lock(state_dir, lane)?;
-        live = reread.read()?.0;
+        live = reread.read(true)?.0;
         queue = Some(reread);
     }
     lane_lock.lock()?;
@@ -134,31 +166,23 @@ fn parse_ticket_name(name: &std::ffi::OsStr) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Opens an existing ticket. Anything but a regular file is refused.
-fn open_ticket(path: &Path) -> io::Result<File> {
-    let entry = fs::symlink_metadata(path)?;
-    if !entry.file_type().is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let file = File::open(path)?;
-    let opened = file.metadata()?;
-    if (opened.dev(), opened.ino()) != (entry.dev(), entry.ino()) {
-        return Err(io::Error::other("ticket was replaced"));
-    }
-    Ok(file)
-}
-
-fn create_ticket(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
+/// Creates and locks a ticket. Readers hold the queue lock, so they never
+/// see it before its record is complete.
+fn create_ticket(path: &Path, record: &Record) -> io::Result<File> {
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(io::Error::other("new ticket is already locked")),
-        Err(TryLockError::Error(err)) => Err(err),
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(io::Error::other("new ticket is already locked"));
+        }
+        Err(TryLockError::Error(err)) => return Err(err),
     }
+    file.write_all(record.encode().as_bytes())?;
+    Ok(file)
 }
 
 fn remove(path: &Path) -> io::Result<()> {

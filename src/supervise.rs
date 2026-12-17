@@ -13,6 +13,9 @@
 //! supervisor dies, and if the supervisor dies, background processes holding
 //! the descriptor keep the lane until they exit.
 //!
+//! The owner record (see `lane`) is lent and released the same way, so
+//! `status` shows the owner exactly while the lane can still be held.
+//!
 //! A nested run has no lock of its own. It supervises its command the same
 //! way inside its owner's turn and leaves the lane to that owner.
 //!
@@ -24,7 +27,6 @@
 //! - Signals inherited as ignored stay ignored for both processes.
 
 use std::ffi::{OsString, c_int};
-use std::fs::File;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -50,9 +52,9 @@ pub enum Outcome {
     NotStarted(u8),
 }
 
-/// Runs the command. `owned` is the lock when this process owns the lane,
-/// and `None` for a nested run inside an ancestor's turn.
-pub fn run(owned: Option<&File>, program: &OsString, args: &[OsString]) -> Outcome {
+/// Runs the command. `owned` is the lane when this process owns it, and
+/// `None` for a nested run inside an ancestor's turn.
+pub fn run(owned: Option<&lane::Owner>, program: &OsString, args: &[OsString]) -> Outcome {
     for sig in [sys::SIGINT, sys::SIGQUIT, sys::SIGHUP, sys::SIGTERM] {
         sys::handle_unless_ignored(sig, on_signal);
     }
@@ -66,8 +68,8 @@ pub fn run(owned: Option<&File>, program: &OsString, args: &[OsString]) -> Outco
 
     let mut command = Command::new(program);
     command.args(args);
-    if let Some(lock) = owned {
-        match lane::lend(lock) {
+    if let Some(owner) = owned {
+        match lane::lend(owner) {
             Ok(fd) => command.env(lane::LANE_FD_VAR, fd),
             Err(err) => {
                 eprintln!("pitlane: cannot pass the lane to the command: {err}");

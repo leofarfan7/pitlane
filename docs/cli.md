@@ -11,7 +11,7 @@ pitlane -- <command> [args...]
 
 Runs `<command>` once the default lane is free. Pitlane does not use a shell. It executes the argument vector directly, and a bare command name is resolved through `PATH`. Arguments may contain spaces, empty strings or non-UTF-8 bytes. Every argument after the command name is passed through, including later `--` and `--no-wait`. Options must come before the command.
 
-The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds one variable, `PITLANE_LANE_FD`, described under [Nested runs](#nested-runs). Pitlane writes nothing when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr.
+The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds one variable, `PITLANE_LANE_FD`, described under [Nested runs](#nested-runs). Pitlane writes nothing when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr. The `waiting` line appears once the run has its place in the queue.
 
 ### Exit status
 
@@ -31,17 +31,29 @@ A command can itself exit with any of these codes, including 75. Scripts that mu
 
 There is one lock file per user and lane: `<state>/default.lock`. The state directory is `$HOME/.local/state/pitlane` on both macOS and Linux, or `PITLANE_STATE_DIR` if set, which must be an absolute path. XDG variables are deliberately ignored. They are often unset in agent sandboxes, cron jobs and SSH sessions, and every participant must resolve the same path. This location is provisional until `pitlane doctor` exists.
 
-Pitlane creates the directory with mode 0700. It refuses to use the directory if it is a symlink, owned by another user, or writable by group or others. The lock file is created with mode 0600 and must be a regular file owned by the user. No command arguments or other metadata are written yet.
+Pitlane creates the directory with mode 0700. It refuses to use the directory if it is a symlink, owned by another user, or writable by group or others. The lock file is created with mode 0600 and must be a regular file owned by the user. Waiters queue in `<state>/default.queue/`, which is checked like the state directory. It holds a `lock` file and one empty ticket file per waiter, with mode 0600. No command arguments or other metadata are written.
 
 ## Locking and recovery
 
-The lane is a kernel advisory lock (`flock`) on a local filesystem. The kernel releases it whenever the holding process exits, so routine failures never leave a stale lock, and lock files are never deleted. Waiters are not served in FIFO order yet: any waiter may enter next.
+The lane is a kernel advisory lock (`flock`) on a local filesystem. The kernel releases it whenever the holding process exits, so routine failures never leave a stale lock, and lock files are never deleted.
+
+## Waiting order
+
+Waiters are served in the order they registered. The kernel does not order `flock` waiters, and on Linux a newcomer can take a lane that was just released ahead of all of them, so Pitlane keeps its own queue:
+
+- A run that finds the lane busy registers a ticket under a short queue lock. Its place is fixed when the ticket is created, and it prints `waiting` after that.
+- Each waiter keeps its ticket locked. A waiter waits for the one just ahead of it, and only the first in line waits for the lane itself. It deletes its ticket once it holds the lane.
+- A run that finds the lane free while others are queued does not take it. It queues behind them, or exits 75 with `--no-wait`.
+- A ticket counts only while its lock is held. The kernel releases that lock when a waiter exits for any reason, including SIGKILL, so a cancelled waiter is skipped and never starts. No process IDs are involved, so PID reuse cannot keep a dead ticket alive. Abandoned tickets are deleted the next time the queue is read. Entries that are not tickets are ignored.
+- The lane lock still decides who runs. The queue only decides who asks for it next, so a damaged or deleted queue can affect order but never lets two commands overlap.
+
+A waiter that is stopped, for example with Ctrl-Z, keeps its place and holds up the waiters behind it until it continues or exits. Nested runs never queue. Runs from Pitlane versions without the queue ignore it, so they can still enter ahead of queued waiters.
 
 Pitlane supervises the command. It holds the lock, runs the command as a child process and waits for it. The command inherits a copy of the lock descriptor. Both copies share one open file description, which owns the `flock`, so the lane stays held while either the supervisor or the command is alive. When the command exits, the supervisor unlocks the open file description before it exits itself. This releases the lane for every copy, so background processes that the command started and that inherited the descriptor do not keep the lane.
 
 | Event | Outcome |
 | --- | --- |
-| Waiter receives SIGINT, SIGTERM or SIGKILL | The waiter exits by that signal and its command never starts |
+| Waiter receives SIGINT, SIGTERM or SIGKILL | The waiter exits by that signal and its command never starts. The waiters behind it keep their order |
 | Command cannot be started | Exit 126 or 127. The lane is released |
 | Ctrl-C, or SIGINT, SIGQUIT or SIGHUP to the process group | The command receives the signal from the terminal. The supervisor survives, waits for the command and reports its status |
 | SIGTERM sent to the supervisor alone | Forwarded to the command. The supervisor waits for it and reports its status |
@@ -72,4 +84,4 @@ The variable holds only a descriptor number, so it has nothing secret to leak. E
 
 ## Not yet implemented
 
-FIFO fairness, `--timeout`, `--label`, `status`, `watch`, `doctor` and named lanes.
+`--timeout`, `--label`, `status`, `watch`, `doctor` and named lanes.

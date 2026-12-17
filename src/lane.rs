@@ -24,7 +24,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::sys;
+use crate::{queue, sys};
 
 pub const DEFAULT_LANE: &str = "default";
 
@@ -85,9 +85,17 @@ pub fn prepare_state_dir(dir: &Path) -> io::Result<()> {
 
 /// Opens the lane's lock file and tries to lock it without blocking. A busy
 /// lane held by an owner this process descends from is reported as nested.
+/// A free lane with queued waiters is reported busy, so newcomers queue
+/// behind them (see `queue`).
 pub fn try_acquire(dir: &Path, lane: &str) -> io::Result<Acquire> {
     let file = open_lock_file(&dir.join(format!("{lane}.lock")))?;
     match file.try_lock() {
+        // Checked while holding the lane: a waiter that registers later is
+        // behind this run anyway.
+        Ok(()) if queue::has_waiters(dir, lane)? => {
+            file.unlock()?;
+            Ok(Acquire::Busy(file))
+        }
         Ok(()) => Ok(Acquire::Held(file)),
         // The kernel lock decides first: an inherited descriptor is only
         // considered while someone holds the lane, never to take a free one.
@@ -135,7 +143,7 @@ fn inherited_from_owner(lock: &File) -> bool {
         && (&inherited).stream_position().ok() == Some(LENT_OFFSET)
 }
 
-fn open_lock_file(path: &Path) -> io::Result<File> {
+pub fn open_lock_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)

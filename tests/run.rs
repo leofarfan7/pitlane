@@ -390,7 +390,19 @@ fn usage_errors_do_not_start_a_command() {
         vec!["run", "--"],
         vec!["run", "--bogus", "--", "/bin/sh", "-c", &script],
         vec!["--no-wait", "--", "/bin/sh", "-c", &script],
-        vec!["status"],
+        vec!["run", "--timeout", "soon", "--", "/bin/sh", "-c", &script],
+        vec!["run", "--lane", "../up", "--", "/bin/sh", "-c", &script],
+        vec![
+            "run",
+            "--no-wait",
+            "--timeout",
+            "1",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ],
+        vec!["status", "--bogus"],
     ] {
         let output = fx.pitlane().args(&args).output().expect("run");
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -523,6 +535,9 @@ fn killed_supervisor_keeps_the_lane_until_its_command_exits() {
     send_signal(holder.pid(), "KILL");
     assert_eq!(holder.wait().signal(), Some(SIGKILL));
     assert_eq!(fx.probe().status.code(), Some(BUSY));
+    // The command inherited the owner record too, so status still shows it.
+    let status = fx.status(&["--json"]);
+    assert!(status.contains(r#""running":{"label":"#), "{status}");
 
     let mut waiter = spawn(fx.run_helper(&[], "waiter", false));
     waiter.wait_for_stderr("waiting for the default lane");
@@ -833,8 +848,9 @@ fn killed_waiters_are_skipped_in_order() {
     fx.assert_no_overlap();
 }
 
+/// Tickets and the owner record hold display data only: never arguments.
 #[test]
-fn queued_tickets_are_private_and_empty() {
+fn queue_and_owner_records_are_private_and_hold_no_arguments() {
     let fx = Fixture::new();
     let mut holder = spawn(fx.run_helper(&[], "holder", true));
     wait_for_path(&fx.marker("holder.entered"));
@@ -844,11 +860,14 @@ fn queued_tickets_are_private_and_empty() {
     assert_eq!(mode & 0o777, 0o700);
     let queued = tickets(&fx);
     assert_eq!(queued.len(), 2);
-    for ticket in &queued {
-        let meta = fs::symlink_metadata(ticket).unwrap();
+    for record in queued.iter().chain([&fx.state.join("default.owner")]) {
+        let meta = fs::symlink_metadata(record).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        assert_eq!(meta.len(), 0, "{}", ticket.display());
+        let text = fs::read_to_string(record).unwrap();
+        assert!(text.starts_with("pitlane-record 1\n"), "{text}");
+        assert!(!text.contains("helper_child"), "{text}");
+        assert!(!text.contains("PITLANE"), "{text}");
     }
 
     fx.release("holder");
@@ -895,6 +914,348 @@ fn stale_and_malformed_queue_entries_are_skipped() {
     }
     assert!(!fx.marker("elsewhere").exists());
     fx.assert_no_overlap();
+}
+
+impl Fixture {
+    /// `pitlane status [args]`, which must succeed.
+    fn status(&self, args: &[&str]) -> String {
+        let output = self
+            .pitlane()
+            .arg("status")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run status");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("status is UTF-8")
+    }
+
+    fn doctor(&self, path: &OsStr) -> Output {
+        self.pitlane()
+            .arg("doctor")
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run doctor")
+    }
+}
+
+const IDLE_STATUS: &str = "Pitlane • default\n\nRUNNING\nnone\n\nWAITING\nnone\n";
+
+fn helper_label() -> String {
+    let exe = std::env::current_exe().expect("test binary path");
+    exe.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn timeout_bounds_queue_time_and_keeps_the_order() {
+    let fx = Fixture::new();
+    let free = fx
+        .pitlane()
+        .args(["run", "--timeout", "1s", "--", "/bin/sh", "-c", "exit 0"])
+        .status()
+        .expect("run with a timeout");
+    assert!(free.success());
+
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let start = Instant::now();
+    let mut timed = spawn(fx.run_helper(&["--timeout", "500ms"], "timed", false));
+    timed.wait_for_stderr("waiting");
+    let mut behind = spawn(fx.run_helper(&[], "behind", true));
+    behind.wait_for_stderr("waiting");
+
+    assert_eq!(timed.wait().code(), Some(BUSY));
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    timed.wait_for_stderr("timed out waiting for the default lane");
+
+    let zero = fx
+        .run_helper(&["--timeout", "0"], "zero", false)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run with a zero timeout");
+    assert_eq!(zero.status.code(), Some(BUSY));
+    assert!(String::from_utf8_lossy(&zero.stderr).contains("busy"));
+
+    // The waiter behind the timed-out one keeps its place and gets the lane.
+    fx.release("holder");
+    assert!(holder.wait().success());
+    wait_for_path(&fx.marker("behind.entered"));
+    fx.release("behind");
+    assert!(behind.wait().success());
+    for name in ["timed", "zero"] {
+        assert!(!fx.marker(&format!("{name}.entered")).exists(), "{name}");
+    }
+    assert!(tickets(&fx).is_empty());
+    fx.assert_no_overlap();
+}
+
+#[test]
+fn timeout_does_not_limit_the_command() {
+    let fx = Fixture::new();
+    let status = fx
+        .pitlane()
+        .args(["run", "--timeout", "50ms", "--"])
+        .args(["/bin/sh", "-c", "sleep 0.3; exit 3"])
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(3));
+}
+
+#[test]
+fn status_shows_the_owner_and_waiters_in_order() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&["--label", "Back end"], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut first = spawn(fx.run_helper(&["--label=first"], "w1", true));
+    first.wait_for_stderr("waiting");
+    let mut second = spawn(fx.run_helper(&[], "w2", true));
+    second.wait_for_stderr("waiting");
+
+    let text = fx.status(&[]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[..3], ["Pitlane • default", "", "RUNNING"], "{text}");
+    let row = |line: &str, start: &str, dir: &str| {
+        let fields: Vec<&str> = line.split("   ").map(str::trim).collect();
+        assert!(line.starts_with(start), "{line:?}");
+        assert!(fields.contains(&dir), "{line:?}");
+    };
+    row(lines[3], "● Back end", "holder");
+    assert_eq!(lines[4..6], ["", "WAITING"], "{text}");
+    row(lines[6], "1 first", "w1");
+    row(lines[7], &format!("2 {}", helper_label()), "w2");
+    assert_eq!(lines.len(), 8, "{text}");
+
+    let json = fx.status(&["--json"]);
+    let prefix = format!(
+        r#"{{"schema":1,"lane":"default","running":{{"label":"Back end","directory":"holder","pid":{},"since":"#,
+        holder.pid()
+    );
+    assert!(json.starts_with(&prefix), "{json}");
+    let first_entry = format!(
+        r#""waiting":[{{"position":1,"label":"first","directory":"w1","pid":{},"#,
+        first.pid()
+    );
+    let second_entry = format!(
+        r#"{{"position":2,"label":"{}","directory":"w2","pid":{},"#,
+        helper_label(),
+        second.pid()
+    );
+    assert!(json.contains(&first_entry), "{json}");
+    assert!(json.contains(&second_entry), "{json}");
+    assert!(json.ends_with("}]}\n"), "{json}");
+    assert!(!json.contains("helper_child") && !text.contains("helper_child"));
+
+    fx.release("holder");
+    assert!(holder.wait().success());
+    for (waiter, name) in [(&mut first, "w1"), (&mut second, "w2")] {
+        wait_for_path(&fx.marker(&format!("{name}.entered")));
+        fx.release(name);
+        assert!(waiter.wait().success());
+    }
+    // The finished owner's record is stale and no longer shown.
+    assert!(fx.state.join("default.owner").exists());
+    assert_eq!(fx.status(&[]), IDLE_STATUS);
+}
+
+#[test]
+fn status_reads_without_creating_state() {
+    let fx = Fixture::new();
+    assert_eq!(fx.status(&[]), IDLE_STATUS);
+    assert_eq!(
+        fx.status(&["--json", "--lane", "cpu"]),
+        "{\"schema\":1,\"lane\":\"cpu\",\"running\":null,\"waiting\":[]}\n"
+    );
+    assert!(!fx.state.exists());
+
+    fs::create_dir(&fx.state).unwrap();
+    fs::set_permissions(&fx.state, fs::Permissions::from_mode(0o777)).unwrap();
+    let unsafe_state = fx.pitlane().arg("status").output().expect("run status");
+    assert_eq!(unsafe_state.status.code(), Some(70));
+    assert!(String::from_utf8_lossy(&unsafe_state.stderr).contains("state directory"));
+}
+
+#[test]
+fn named_lanes_are_independent() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&["--lane", "cpu"], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+
+    assert!(fx.probe().status.success());
+    let busy = fx
+        .pitlane()
+        .args([
+            "run",
+            "--lane=cpu",
+            "--no-wait",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exit 0",
+        ])
+        .output()
+        .expect("probe the cpu lane");
+    assert_eq!(busy.status.code(), Some(BUSY));
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("the cpu lane is busy"));
+    assert!(fx.status(&["--lane", "cpu"]).contains("holder"));
+    assert_eq!(fx.status(&[]), IDLE_STATUS);
+    assert!(fx.state.join("cpu.lock").is_file());
+
+    fx.release("holder");
+    assert!(holder.wait().success());
+}
+
+/// A run on another lane inside an owner's command keeps the outer lane's
+/// descriptor, so a run nested further in on the outer lane still shares the
+/// outer owner's turn instead of deadlocking.
+#[test]
+fn nested_runs_across_lanes_share_each_owner_turn() {
+    let fx = Fixture::new();
+    let script = r#"
+        "$1" run --lane cpu --no-wait -- \
+            "$1" run --no-wait -- /bin/sh -c ': > "$1"' sh "$3/inner.entered" &&
+        PITLANE_TEST_HELPER_NAME=owner exec "$2" --exact helper_child --nocapture --quiet
+    "#;
+    let mut command = owner_script(&fx, script);
+    command.env(HELPER_HOLD, "1");
+    let mut owner = spawn(command);
+    wait_for_path(&fx.marker("owner.entered"));
+    assert!(fx.marker("inner.entered").exists());
+
+    // The inner cpu run finished and released its lane; default is still held.
+    assert_eq!(fx.probe().status.code(), Some(BUSY));
+    let cpu = fx
+        .pitlane()
+        .args([
+            "run",
+            "--lane",
+            "cpu",
+            "--no-wait",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exit 0",
+        ])
+        .status()
+        .expect("probe the cpu lane");
+    assert!(cpu.success());
+
+    fx.release("owner");
+    assert!(owner.wait().success());
+}
+
+#[test]
+fn watch_prints_plain_snapshots_when_redirected() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&["--label", "watched"], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+
+    let mut child = fx
+        .pitlane()
+        .args(["watch", "--interval", "50ms"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn watch");
+    let stdout = child.stdout.take().expect("stdout pipe");
+    let mut watch = Proc {
+        child,
+        stderr: None,
+    };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    let mut lines = Vec::new();
+    while lines
+        .iter()
+        .filter(|l: &&String| l.starts_with("Pitlane"))
+        .count()
+        < 2
+    {
+        let remaining = DEADLINE.saturating_sub(start.elapsed());
+        lines.push(rx.recv_timeout(remaining).expect("watch output"));
+    }
+    let second = lines
+        .iter()
+        .rposition(|l| l.starts_with("Pitlane"))
+        .unwrap();
+    assert_eq!(lines[second - 1], "", "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("● watched")),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains('\x1b')), "{lines:?}");
+
+    send_signal(watch.pid(), "INT");
+    assert_eq!(watch.wait().signal(), Some(SIGINT));
+    fx.release("holder");
+    assert!(holder.wait().success());
+}
+
+#[test]
+fn doctor_diagnoses_without_changing_anything() {
+    let fx = Fixture::new();
+    // A different program named pitlane first on PATH. Doctor must report it
+    // and never run it.
+    let other = fx.workdir("other-bin");
+    fs::write(
+        other.join("pitlane"),
+        format!("#!/bin/sh\n: > '{}'\n", fx.marker("other-ran").display()),
+    )
+    .unwrap();
+    fs::set_permissions(other.join("pitlane"), fs::Permissions::from_mode(0o755)).unwrap();
+    let ours = fx.workdir("our-bin");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_pitlane"), ours.join("pitlane")).unwrap();
+
+    let shadowed = fx.doctor(&std::env::join_paths([&other, &ours]).unwrap());
+    let text = String::from_utf8_lossy(&shadowed.stdout);
+    assert!(shadowed.status.success(), "{text}");
+    assert!(text.starts_with("pitlane "), "{text}");
+    assert!(text.contains("warning: PATH resolves pitlane to"), "{text}");
+    assert!(text.contains("also on PATH:"), "{text}");
+    assert!(text.contains("created by the first run"), "{text}");
+    assert!(!fx.state.exists());
+    assert!(!fx.marker("other-ran").exists());
+
+    assert!(fx.probe().status.success());
+    let mut holder = spawn(fx.run_helper(&["--lane", "cpu", "--label", "busy"], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let healthy = fx.doctor(ours.as_os_str());
+    let text = String::from_utf8_lossy(&healthy.stdout);
+    assert!(healthy.status.success(), "{text}");
+    assert!(
+        text.contains("ok: PATH resolves pitlane to this executable"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ok: the state directory is private"),
+        "{text}"
+    );
+    assert!(
+        text.contains("lane cpu: running \"busy\", 0 waiting"),
+        "{text}"
+    );
+    assert!(text.contains("lane default: free, 0 waiting"), "{text}");
+    fx.release("holder");
+    assert!(holder.wait().success());
+
+    fs::set_permissions(&fx.state, fs::Permissions::from_mode(0o777)).unwrap();
+    let broken = fx.doctor(ours.as_os_str());
+    let text = String::from_utf8_lossy(&broken.stdout);
+    assert_eq!(broken.status.code(), Some(1), "{text}");
+    assert!(text.contains("problem: state directory"), "{text}");
 }
 
 /// Bounded stress run for `make test-race`.

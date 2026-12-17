@@ -8,3 +8,9 @@
 - Fixed a waiter starting alongside a command whose supervisor was killed abruptly. The command now inherits the lane and keeps it until it exits (#4).
 - Fixed a nested `pitlane run` on the same lane deadlocking. It now runs inside the outer run's turn, validated through the inherited lock descriptor. Stale or copied descriptors cannot bypass a new owner (#6).
 - Waiters on a lane are now served in the order they registered, and a newcomer can no longer take a free lane ahead of them. Waiters that exit while queued are skipped (#5).
+- Added `pitlane status` and `pitlane status --json`, which show a lane's owner and its waiters in order without changing anything. Runs record a label, the working directory's base name, a process ID and a start time for them. Command arguments are never recorded.
+- Added `pitlane watch` to refresh the status view, with plain output when redirected.
+- Added `pitlane doctor` to check PATH, the state directory and lanes without changing them.
+- Added `pitlane run --timeout <duration>` to bound queue time. A run that times out exits 75 and the waiters behind it keep their order.
+- Added `pitlane run --label <text>` to set the name shown by status.
+- Added named lanes with `--lane <name>`. Runs nested across lanes keep sharing each enclosing owner's turn.

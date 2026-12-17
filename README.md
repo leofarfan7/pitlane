@@ -2,7 +2,7 @@
 
 A Rust CLI for sharing one machine across coding agents, repositories and Git worktrees. The goal is to let expensive foreground commands take turns on macOS and Linux.
 
-**Development preview.** `pitlane run -- <command> [args...]` serializes commands on one default lane for the current user. `--no-wait` exits 75 when the lane is busy. Waiters are served in arrival order. A nested `pitlane run` inside a wrapped command runs within the outer run's turn. Status, timeouts and named lanes are not implemented. See the [CLI contract](docs/cli.md) for exact behavior and known limits. Keep existing installations in place.
+**Development preview.** `pitlane run -- <command> [args...]` serializes commands on a lane for the current user. Waiters are served in arrival order. `--no-wait` exits 75 when the lane is busy, and `--timeout 5m` gives up after waiting that long. `--lane cpu` picks an independent named lane. A nested `pitlane run` inside a wrapped command runs within the outer run's turn. `pitlane status` shows the owner and the waiters in order, `--json` gives the same for scripts, `pitlane watch` keeps it on screen and `pitlane doctor` checks the installation. See the [CLI contract](docs/cli.md) for exact behavior and known limits. Keep existing installations in place.
 
 ## Start developing
 

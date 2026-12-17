@@ -1,6 +1,6 @@
 # First implementation task — serialize two foreground commands
 
-**Status** Open. The bootstrap includes a CLI shell and smoke tests. The first milestone is a working default lane on macOS and Linux. Read the correctness section of [the roadmap](roadmap.md) before choosing lock lifetime semantics.
+**Status** In progress on branch `feat-run-default-lane`. `pitlane run` and its process tests exist. macOS has passed locally; Linux and CI are unverified. Decisions are recorded in [the CLI contract](cli.md). The bootstrap includes a CLI shell and smoke tests. The first milestone is a working default lane on macOS and Linux. Read the correctness section of [the roadmap](roadmap.md) before choosing lock lifetime semantics.
 
 ## Start with a failing integration test
 

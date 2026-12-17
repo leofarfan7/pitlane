@@ -35,6 +35,9 @@ jobs:
       - run: make check
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      - run: make test-race
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
 
   ci-required:
     needs: check

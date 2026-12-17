@@ -2,7 +2,7 @@
 
 A Rust CLI for sharing one machine across coding agents, repositories and Git worktrees. The goal is to let expensive foreground commands take turns on macOS and Linux.
 
-**Development preview.** Only help and version reporting are implemented. The current binary cannot coordinate commands. Keep existing installations in place.
+**Development preview.** `pitlane run -- <command> [args...]` serializes commands on one default lane for the current user. `--no-wait` exits 75 when the lane is busy. Waiters are not served in FIFO order yet. Status, timeouts, nesting and named lanes are not implemented. See the [CLI contract](docs/cli.md) for exact behavior and known limits. Keep existing installations in place.
 
 ## Start developing
 
@@ -10,6 +10,7 @@ Use Rust 1.94 or newer with rustfmt, Clippy and Make.
 
 ```sh
 make check
+make test-race
 cargo run --locked -- --help
 ```
 

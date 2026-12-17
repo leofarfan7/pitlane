@@ -7,6 +7,8 @@
 //! persistent handler with `SA_RESTART`.
 
 use std::ffi::c_int;
+use std::io;
+use std::os::fd::RawFd;
 
 pub const SIGHUP: c_int = 1;
 pub const SIGINT: c_int = 2;
@@ -17,11 +19,16 @@ const SIG_DFL: usize = 0;
 const SIG_IGN: usize = 1;
 const SIG_ERR: usize = usize::MAX;
 
+const F_GETFD: c_int = 1;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
+
 unsafe extern "C" {
     fn getuid() -> u32;
     fn getpid() -> i32;
     fn kill(pid: i32, sig: c_int) -> c_int;
     fn signal(signum: c_int, handler: usize) -> usize;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
 }
 
 pub fn current_uid() -> u32 {
@@ -35,6 +42,18 @@ pub fn send(pid: i32, sig: c_int) {
     unsafe {
         kill(pid, sig);
     }
+}
+
+/// Clears close-on-exec on `fd` so that commands started afterwards inherit it.
+pub fn inherit_on_exec(fd: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl on a descriptor the caller owns; no memory is passed.
+    unsafe {
+        let flags = fcntl(fd, F_GETFD);
+        if flags == -1 || fcntl(fd, F_SETFD, flags & !FD_CLOEXEC) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Installs `handler` for `sig` unless the signal is inherited as ignored, in

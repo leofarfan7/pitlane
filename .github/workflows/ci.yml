@@ -88,3 +88,4 @@ jobs:
           test "${{ needs.check.result }}" = success
           test "${{ needs.package.result }}" = success
           test "${{ needs.lint-sh.result }}" = success
+          exit 1 # Temporary required-check verification for issue 15

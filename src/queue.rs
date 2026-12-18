@@ -46,10 +46,17 @@ struct Entry {
 }
 
 impl Queue {
-    fn lock(state_dir: &Path, lane: &str) -> io::Result<Self> {
+    fn open_guard(state_dir: &Path, lane: &str) -> io::Result<(PathBuf, File)> {
         let dir = state_dir.join(format!("{lane}.queue"));
         lane::prepare_state_dir(&dir).map_err(|err| context(&dir, err))?;
-        Self::lock_dir(dir)
+        let guard = lane::open_lock_file(&dir.join("lock")).map_err(|err| context(&dir, err))?;
+        Ok((dir, guard))
+    }
+
+    fn lock(state_dir: &Path, lane: &str) -> io::Result<Self> {
+        let (dir, guard) = Self::open_guard(state_dir, lane)?;
+        guard.lock()?;
+        Ok(Self { dir, _guard: guard })
     }
 
     /// Locks the queue only if its directory already exists.
@@ -58,14 +65,16 @@ impl Queue {
         match lane::check_dir(&dir) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(context(&dir, err)),
-            Ok(()) => Self::lock_dir(dir).map(Some),
+            Ok(()) => {
+                let guard = match lane::open_existing(&dir.join("lock")) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(err) => return Err(context(&dir, err)),
+                };
+                guard.lock()?;
+                Ok(Some(Self { dir, _guard: guard }))
+            }
         }
-    }
-
-    fn lock_dir(dir: PathBuf) -> io::Result<Self> {
-        let guard = lane::open_lock_file(&dir.join("lock")).map_err(|err| context(&dir, err))?;
-        guard.lock()?;
-        Ok(Self { dir, _guard: guard })
     }
 
     /// Returns the live tickets in order, along with the highest sequence
@@ -95,11 +104,15 @@ impl Queue {
     }
 }
 
-/// Whether live waiters are queued on the lane. Abandoned tickets are
-/// cleaned up on the way.
-pub fn has_waiters(state_dir: &Path, lane: &str) -> io::Result<bool> {
-    let queue = Queue::lock(state_dir, lane)?;
-    Ok(!queue.read(true)?.0.is_empty())
+/// Only skip registration if we can immediately prove the queue empty.
+/// A busy guard sends us through the same deadline as a busy lane.
+pub fn immediately_clear(state_dir: &Path, lane: &str) -> io::Result<bool> {
+    let (dir, guard) = Queue::open_guard(state_dir, lane)?;
+    match guard.try_lock() {
+        Ok(()) => Ok(Queue { dir, _guard: guard }.read(true)?.0.is_empty()),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(err)) => Err(err),
+    }
 }
 
 /// The records of the live waiters, in order, without changing the queue.

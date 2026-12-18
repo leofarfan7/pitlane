@@ -294,7 +294,10 @@ fn wait_in_queue(
 
 fn run(args: RunArgs) -> ExitCode {
     // Monotonic, and counted from the start, so it bounds queue time only.
-    let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
+    let deadline = args
+        .timeout
+        .filter(|t| !t.is_zero())
+        .map(|timeout| Instant::now() + timeout);
     let lane = args.lane.as_str();
     let no_wait = args.no_wait || args.timeout == Some(Duration::ZERO);
     let label = match &args.label {
@@ -304,19 +307,29 @@ fn run(args: RunArgs) -> ExitCode {
     let record = Record::for_this_process(&label);
     let acquired = state_dir().and_then(|dir| Ok((lane::try_acquire(&dir, lane)?, dir)));
     let (lock, dir) = match acquired {
+        Ok(_) if deadline.is_some_and(|end| Instant::now() >= end) => {
+            eprintln!("pitlane: timed out waiting for the {lane} lane");
+            return ExitCode::from(BUSY);
+        }
         Ok((lane::Acquire::Held(file), dir)) => (Some(file), dir),
         Ok((lane::Acquire::Nested, dir)) => (None, dir),
+        Ok((lane::Acquire::Busy(_), _)) if lane::enclosing_lanes().contains(&args.lane) => {
+            eprintln!(
+                "pitlane: cannot verify the enclosing {lane} lane descriptor; forward it or wrap only the outer command"
+            );
+            return ExitCode::from(BUSY);
+        }
         Ok((lane::Acquire::Busy(_), _)) if no_wait => {
             eprintln!("pitlane: the {lane} lane is busy");
             return ExitCode::from(BUSY);
         }
         Ok((lane::Acquire::Busy(file), dir)) => {
             match wait_in_queue(&dir, lane, file, &record, deadline) {
-                Ok(Waited::Acquired(file)) => {
+                Ok(Waited::Acquired(file)) if deadline.is_none_or(|end| Instant::now() < end) => {
                     eprintln!("pitlane: acquired the {lane} lane");
                     (Some(file), dir)
                 }
-                Ok(Waited::TimedOut) => {
+                Ok(_) => {
                     eprintln!("pitlane: timed out waiting for the {lane} lane");
                     return ExitCode::from(BUSY);
                 }
@@ -337,7 +350,11 @@ fn run(args: RunArgs) -> ExitCode {
         let record = lane::publish_owner(&dir, lane, &record.restarted())
             .inspect_err(|err| eprintln!("pitlane: cannot record the {lane} lane owner: {err}"))
             .ok();
-        lane::Owner { lock, record }
+        lane::Owner {
+            lane: lane.to_owned(),
+            lock,
+            record,
+        }
     });
     match supervise::run(owner.as_ref(), &args.program, &args.args) {
         supervise::Outcome::Exited(status) => ExitCode::from(supervise::exit_like(status)),

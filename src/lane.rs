@@ -17,7 +17,8 @@
 //! every copy of the descriptor shares and no other open of the file sees.
 //! The owner sets it before lending and resets it before unlocking, so a
 //! descriptor kept by a background process after its owner finished is
-//! recognized as stale and its holder queues like anyone else.
+//! recognized as stale. An enclosing lane hint can prevent a self-wait
+//! if a launcher drops the descriptor, but never authorizes a nested run.
 //!
 //! The owner also publishes `<lane>.owner`, a display record for `status`.
 //! The record file is locked through its own descriptor, which the command
@@ -42,6 +43,17 @@ const MAX_LENT: usize = 16;
 
 /// Names the lock descriptor lent to the command. Internal to Pitlane.
 pub const LANE_FD_VAR: &str = "PITLANE_LANE_FD";
+pub const HELD_VAR: &str = "PITLANE_HELD_LANES";
+
+// Hints can prevent a self-wait, but can never confer ownership.
+pub fn enclosing_lanes() -> Vec<String> {
+    std::env::var(HELD_VAR)
+        .unwrap_or_default()
+        .split(',')
+        .filter(|name| validate_name(name).is_ok())
+        .map(String::from)
+        .collect()
+}
 
 /// File offset that marks an open file description as lent by an active
 /// owner. Lock files stay empty, so no read or write moves it.
@@ -49,6 +61,7 @@ const LENT_OFFSET: u64 = 1;
 
 /// A lane held by this process, and the record that shows it in `status`.
 pub struct Owner {
+    pub lane: String,
     pub lock: File,
     pub record: Option<File>,
 }
@@ -133,7 +146,7 @@ pub fn try_acquire(dir: &Path, lane: &str) -> io::Result<Acquire> {
     match file.try_lock() {
         // Checked while holding the lane: a waiter that registers later is
         // behind this run anyway.
-        Ok(()) if queue::has_waiters(dir, lane)? => {
+        Ok(()) if !queue::immediately_clear(dir, lane)? => {
             file.unlock()?;
             Ok(Acquire::Busy(file))
         }
@@ -224,6 +237,9 @@ pub fn open_existing(path: &Path) -> io::Result<File> {
     }
     let file = File::open(path)?;
     let opened = file.metadata()?;
+    if opened.uid() != sys::current_uid() {
+        return Err(invalid("file is owned by another user"));
+    }
     if (opened.dev(), opened.ino()) != (entry.dev(), entry.ino()) {
         return Err(invalid("file was replaced"));
     }
@@ -269,13 +285,19 @@ fn lent_by_owner(fd: RawFd, lock: &File) -> bool {
 }
 
 pub fn open_lock_file(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(path)?;
+    // Exclusive creation never follows a dangling symlink. Reopen an
+    // existing regular file without create so a swap cannot create a target.
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).mode(0o600);
+    let file = match options.create_new(true).open(path) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(path)?.is_file() {
+                return Err(invalid("lock file is not a regular file"));
+            }
+            options.create_new(false).open(path)?
+        }
+        result => result?,
+    };
     // Compare the opened inode with the path's own entry so a symlink or a
     // swapped file cannot redirect the lock.
     let opened = file.metadata()?;

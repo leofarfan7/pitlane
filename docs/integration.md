@@ -19,7 +19,7 @@ Leave these unwrapped:
 - Long-running interactive processes: dev servers, `--watch` modes, REPLs and debuggers. They would hold the lane for as long as they run.
 - CI jobs. CI runners are not shared with your other worktrees, so keep CI behavior unchanged unless you have a reason. The pattern below skips Pitlane when `CI` is set.
 
-Wrap the whole foreground command once, at the outermost place where people and agents start it. A `pitlane run` inside an already wrapped command shares its turn, so nesting is safe, but one wrapper at the top keeps the turn easy to follow.
+Wrap the whole foreground command once, at the outermost place where people and agents start it. For nested commands, follow the [Python and Node forwarding examples](cli.md#launchers-that-close-descriptors). A launcher that drops the descriptor can cause exit 75.
 
 ## Keep familiar commands
 

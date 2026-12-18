@@ -17,14 +17,19 @@ test-integration:
 	cargo test --locked --test '*'
 
 # Bounded repeated contention between real processes.
+RACE_ROUNDS ?= 3
 test-race:
-	cargo test --locked --test run -- --ignored --exact repeated_contention_never_overlaps
+	@set -e; i=0; while [ "$$i" -lt "$(RACE_ROUNDS)" ]; do \
+		i=$$((i + 1)); echo "Process stress round $$i of $(RACE_ROUNDS)"; \
+		cargo test --locked --test run -- --include-ignored; \
+	done
 
 build:
 	cargo build --locked --release
 
 check: lint test test-integration build
 	./target/release/pitlane --version
+	python3 tests/contract.py
 
 # Integration guide recipes in disposable projects. Needs make, npm, pytest
 # and cargo.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Nested runs now exit 75 with a diagnostic if a launcher drops the lane descriptor but retains the enclosing lane hint. Documented Python and Node forwarding (#11).
+- Applied no-wait and timeout limits to initial queue inspection and handoff (#12).
+- Fixed SIGKILL propagation and added repeated cancellation and recovery checks (#13).
+- Verified the release CLI across repositories and worktrees. Status leaves missing queue locks absent, and a dangling lock symlink no longer creates its target (#14).
 - Added development CLI help and version reporting.
 - Added `pitlane run [--no-wait] -- <command>` to serialize commands on a default lane with a kernel advisory lock. It preserves arguments, working directory, environment, streams and exit status. Startup failures exit 126 or 127, and busy `--no-wait` exits 75.
 - Added the `make test-race` contention stress target and a CI step that runs it.

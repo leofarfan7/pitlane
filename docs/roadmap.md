@@ -1,6 +1,6 @@
 # Product roadmap
 
-Design proposals for the first release. See [current capabilities](../README.md) before trying examples.
+See the [ordered milestone](https://github.com/leofarfan7/pitlane/milestone/1) for remaining work and [CLI contract](cli.md) for implemented behavior. These design goals include future work.
 
 ## Product and audience
 
@@ -86,7 +86,7 @@ Verify static Linux builds, minimum macOS compatibility and installation on clea
 
 ## Installation and distribution
 
-Target a one-command installation. These examples are proposals, pending release and name checks.
+Target a one-command installation. These examples depend on release and tap publication.
 
 ```sh
 brew install leofarfan7/tap/pitlane
@@ -95,7 +95,7 @@ cargo install --locked --git https://github.com/leofarfan7/pitlane --tag v0.1.0
 
 Offer direct downloads from GitHub Releases with SHA-256 checksums, installation into ~/.local/bin, PATH guidance and upgrade/uninstall instructions. Provide a short shell installer from a controlled HTTPS location. Detect OS and architecture, verify downloads, refuse to overwrite unrelated executables, and support pinned releases. Document manual verification. Consider Homebrew core once eligible.
 
-**Naming checkpoint.** [An existing Formula 1 tool on PyPI](https://pypi.org/project/pitlane/) also installs a command named pitlane. Review crates.io, Homebrew, GitHub, domains and executable conflicts before public distribution. Choose a distinct package or binary name if necessary. Only advertise `cargo install pitlane --locked` after confirming the crate name and publishing. Installation diagnostics should identify which binary a shell resolves.
+See [package identity](install.md#package-identity) for executable conflicts and the planned tap. Registry distribution needs a separate decision.
 
 ## Agent and project integration
 
@@ -126,5 +126,3 @@ Use semantic versioning starting at v0.1.0. Stay on 0.x while refining the contr
 ## Scope limits
 
 Keep the initial product free and open source. Leave desktop and menu-bar apps, web dashboards, cloud synchronization, daemons, automatic CPU allocation, weighted scheduling, Windows, MCP servers, automatic repository modification, plugins and paid features outside the initial scope. Revisit only when real usage demonstrates demand.
-
-**First development step:** write the public CLI contract and isolated contention tests, then implement the smallest Rust command that passes them on both operating systems.

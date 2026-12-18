@@ -1,14 +1,16 @@
 # Maintainer checklist
 
-Target configuration. Verify each setting on GitHub before relying on it. Publication requires explicit authorization.
+Publication requires explicit authorization.
 
-### Bootstrap in order
+### Repository audit on 2026-12-18
 
-1. Confirm licensing and public content. Prepare the minimum buildable Rust project, contributor instructions and CI. The authorized initial push establishes main in the empty repository. Make main the default and verify a successful run. Use PRs thereafter.
-2. Enable Issues, squash merges only, PR title as the default squash subject, and manual merging. Disable automatic branch deletion to respect the maintainer's branch policy. Leave Wiki, Discussions and Projects off until needed. Add a description, topics, contribution guide, support guidance, security policy and issue forms.
-3. Enable private vulnerability reporting, secret scanning and push protection, Dependabot alerts and security updates. Configure weekly grouped Cargo and GitHub Actions updates separately. Review dependency and workflow changes like code. Use a scheduled Rust advisory check for newly disclosed problems even when the code is unchanged.
-4. Configure Actions and run a small PR to learn the exact check identity. Apply the main ruleset below and verify it on that PR. Record the effective settings and verification date. Review after workflow or permission changes.
-5. Before the first release, configure tag protection and immutable releases. Test the packaging and verification path in dry-run mode without publishing.
+Verified via GitHub's repository settings, effective rules and Actions APIs. Main initially had no rules. After maintainer approval, [Protect main](https://github.com/leofarfan7/pitlane/rules/29863077) is active on refs/heads/main with no bypass actors, including admins. It implements the rules below with GitHub Actions app 15368. Squash is the sole merge method with PR title as default. Auto-merge and automatic branch deletion are off.
+
+- Private vulnerability reporting, secret scanning, push protection, Dependabot alerts and automated security fixes are enabled. Weekly grouped Cargo and GitHub Actions updates are configured in `.github/dependabot.yml`. Optional non-provider patterns and validity checks were reported disabled.
+- All external fork contributors require workflow approval. Default token permissions are read-only and Actions cannot approve PRs. The weekly [RustSec](https://rustsec.org/) check uses cargo-audit against Cargo.lock. Triage failures and update the pinned tool through PRs. Release writes stay in the separate release workflow.
+- On [PR #30](https://github.com/leofarfan7/pitlane/pull/30), the [intentional failure](https://github.com/leofarfan7/pitlane/actions/runs/50192968942) left all eight prerequisite jobs green and GitHub reported BLOCKED. After removing the probe, verify successful ci-required and CLEAN merge state on the same PR before manual squash.
+
+Recheck with `gh api repos/leofarfan7/pitlane/rules/branches/main`, `gh pr checks NUMBER --required` and `gh pr view NUMBER --json mergeStateStatus`. If blocked unexpectedly, refresh the base, resolve conversations and inspect the failing job. Restore a missing job name in a PR. If its app identity changed, confirm the new source on a real run and have the maintainer correct the ruleset and repeat both checks. Record any temporary relaxation and its restoration. Verify release environment, tag protection and immutability separately before release.
 
 ### Main branch ruleset
 

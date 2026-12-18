@@ -31,7 +31,8 @@ chmod 700 "$root/state"
 cp "$bin_src" "$root/bin/pitlane"
 export PITLANE_STATE_DIR="$root/state"
 export PATH="$root/bin:$PATH"
-unset CI || true
+unset CI PITLANE_HELD_LANES PITLANE_LANE_FD
+export npm_config_offline=true npm_config_cache="$root/npm-cache" CARGO_NET_OFFLINE=true
 log=$root/log
 : >"$log"
 fail() { echo "test-recipes: FAIL: $*" >&2; exit 1; }
@@ -41,7 +42,16 @@ mk_work() {
     cat >"$1/work.sh" <<'EOF'
 #!/bin/sh
 echo "start $1" >>"$LOG"
-sleep 1
+if [ "$1" = holder ]; then
+    attempts=0
+    while [ ! -f "$LOG.release" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 300 ] || exit 1
+        sleep 0.05
+    done
+else
+    sleep 1
+fi
 echo "end $1" >>"$LOG"
 EOF
     chmod +x "$1/work.sh"
@@ -120,14 +130,25 @@ echo "== 2. SIGTERM to a waiter (background jobs ignore SIGINT): it exits, its c
 : >"$log"
 (cd "$make_dir" && scripts/with-pitlane ./work.sh holder) 2>/dev/null &
 holder=$!
-sleep 0.3
-(cd "$node_dir" && exec scripts/with-pitlane ./work.sh cancelled) 2>/dev/null &
+wait_for_line() {
+    i=0
+    until grep -q "$1" "$2" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -le 100 ] || fail "timeout waiting for $1"
+        sleep 0.05
+    done
+}
+wait_for_line 'start holder' "$log"
+(cd "$node_dir" && exec scripts/with-pitlane ./work.sh cancelled) 2>"$root/waiter" &
 waiter=$!
-(cd "$py_dir" && sleep 0.5 && exec scripts/with-pitlane sh -c 'echo "start after" >>"$LOG"; echo "end after" >>"$LOG"') 2>/dev/null &
+wait_for_line waiting "$root/waiter"
+(cd "$py_dir" && exec scripts/with-pitlane sh -c 'echo "start after" >>"$LOG"; echo "end after" >>"$LOG"') 2>"$root/after" &
 after=$!
-sleep 0.3
+wait_for_line waiting "$root/after"
 kill -TERM "$waiter"
 set +e; wait "$waiter"; wcode=$?; set -e
+[ "$wcode" -eq 143 ] || fail "unexpected waiter status $wcode"
+touch "$log.release"
 wait "$holder"; wait "$after"
 cat "$log"
 grep -q cancelled "$log" && fail "cancelled waiter ran"
@@ -160,7 +181,7 @@ cat "$log"
 echo "== 5. CI bypass and missing installation run directly"
 out=$(cd "$make_dir" && CI=1 scripts/with-pitlane sh -c 'echo "${PITLANE_LANE_FD:-direct}"')
 [ "$out" = direct ] || fail "CI did not bypass"
-out=$(cd "$make_dir" && PATH=/usr/bin:/bin scripts/with-pitlane sh -c 'echo "${PITLANE_LANE_FD:-direct}"')
+out=$(cd "$make_dir" && PATH="$root/empty" scripts/with-pitlane /bin/sh -c 'echo "${PITLANE_LANE_FD:-direct}"')
 [ "$out" = direct ] || fail "missing pitlane did not fall back"
 out=$(cd "$make_dir" && scripts/with-pitlane sh -c 'echo "${PITLANE_LANE_FD:-direct}"')
 [ "$out" != direct ] || fail "pitlane not used"

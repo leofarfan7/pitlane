@@ -69,6 +69,9 @@ pub fn run(owned: Option<&lane::Owner>, program: &OsString, args: &[OsString]) -
     let mut command = Command::new(program);
     command.args(args);
     if let Some(owner) = owned {
+        let mut lanes = lane::enclosing_lanes();
+        lanes.push(owner.lane.clone());
+        command.env(lane::HELD_VAR, lanes.join(","));
         match lane::lend(owner) {
             Ok(fd) => command.env(lane::LANE_FD_VAR, fd),
             Err(err) => {

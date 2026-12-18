@@ -18,9 +18,9 @@ Runs `<command>` once its lane is free, the `default` lane unless `--lane` is gi
 | `--no-wait` | Exit 75 at once if the lane is busy, without starting the command |
 | `--timeout <duration>` | Exit 75 if the lane is not acquired within the duration. It bounds only the time spent waiting, never the command. `0` behaves like `--no-wait`. Cannot be combined with `--no-wait` |
 
-A duration is a whole number with an optional unit: `ms`, `s` (the default), `m` or `h`, such as `90`, `250ms` or `5m`. The deadline uses a monotonic clock and starts when Pitlane starts.
+A duration is a whole number with an optional unit: `ms`, `s` (the default), `m` or `h`, such as `90`, `250ms` or `5m`. The deadline uses a monotonic clock and starts when Pitlane starts. Initial queue inspection, registration, rechecks and handoff share one deadline. A busy queue lock also counts as busy for `--no-wait` and `--timeout 0`, even on an idle lane.
 
-The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds one variable, `PITLANE_LANE_FD`, described under [Nested runs](#nested-runs). The command also inherits two open descriptors, for the lane lock and the owner record. Pitlane writes nothing to the terminal when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr, or a `timed out` line. The `waiting` line appears once the run has its place in the queue.
+The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds `PITLANE_LANE_FD` and `PITLANE_HELD_LANES`, described under [Nested runs](#nested-runs). The command also inherits two open descriptors, for the lane lock and the owner record. Pitlane writes nothing to the terminal when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr, or a `timed out` line. The `waiting` line appears once the run has its place in the queue.
 
 ### Exit status
 
@@ -30,7 +30,7 @@ The command inherits the working directory, environment, stdin, stdout, stderr a
 | Command's signal | The command was killed by a signal. Pitlane re-raises the same signal so the caller sees the same termination |
 | 2 | Usage error. No command was started |
 | 70 | The lane could not be used, for example because the state directory is unsafe |
-| 75 | The lane was busy with `--no-wait`, or not acquired before `--timeout`. No command was started |
+| 75 | The lane was busy with `--no-wait`, an enclosing turn could not be verified, or the lane was not acquired before `--timeout`. No command was started |
 | 126 | The command was found but could not be executed |
 | 127 | The command was not found |
 
@@ -160,19 +160,41 @@ A `pitlane run` started inside another one on the same lane runs its command at 
 
 Nested runs are validated against the active owner, never trusted from the environment alone:
 
-- The owner sets `PITLANE_LANE_FD` to the number of the lock descriptor that its command inherits, added to the numbers of any enclosing owners on other lanes. The variable is internal, and commands should not read or set it.
+- The owner sets `PITLANE_LANE_FD` to the number of the lock descriptor that its command inherits, added to the numbers of any enclosing owners on other lanes. Launchers that close descriptors must explicitly forward these numbers unchanged.
 - When the lane is busy, a run checks whether one of those numbers names a descriptor it inherited. The descriptor must be open on the same lock file and share the open file description of an owner whose command is still running. Only then does the run count as nested.
-- The descriptor is the credential and the variable only names it. A variable copied into a process that did not inherit the descriptor, such as a saved environment or a new shell, grants nothing. Such a run waits like any other, even if it opens the lock file itself.
-- The owner marks its descriptor stale before it releases the lane. A background process that kept the descriptor after its owner finished therefore queues behind a new owner like anyone else.
+- The descriptor is the credential and the variable only names it. A variable copied into a process that did not inherit the descriptor, such as a saved environment or a new shell, grants nothing.
+- The owner marks its descriptor stale before it releases the lane. A stale descriptor cannot bypass another owner.
 - When the lane is free, a run takes it normally whatever the variable says.
 
 Nested runs share the owner's turn. Runs that the command starts in parallel, for example under `make -j`, do not wait for each other. Commands from other owners never overlap with them. A nested run that is still running in the background when the owner's command exits loses the lane like any other background process, so a waiter can start alongside it.
 
 The variable holds only descriptor numbers, so it has nothing secret to leak. Even so, records and status output never include it.
 
+### Launchers that close descriptors
+
+Wrap the outer foreground command once when possible. For an intentional nested run from inside a wrapped Python process, preserve the lane descriptors with `pass_fds`.
+
+```python
+import os, subprocess
+fds = tuple(map(int, os.environ["PITLANE_LANE_FD"].split(",")))
+subprocess.run(["pitlane", "run", "--", "true"], pass_fds=fds, check=True)
+```
+
+In Node, map each inherited descriptor to the same child slot.
+
+```js
+const stdio = ['inherit', 'inherit', 'inherit']
+for (const fd of process.env.PITLANE_LANE_FD.split(',').map(Number)) {
+  stdio[fd] = fd
+}
+require('node:child_process').spawn('pitlane', ['run', '--', 'true'], {stdio})
+```
+
+`PITLANE_HELD_LANES` lists enclosing lane names. If a listed lane is busy and no valid descriptor proves nesting, Pitlane exits 75 with a diagnostic before queueing. A copied or stale hint can also cause this refusal, including across state directories. Start independent work from a fresh shell. Never clear the hint to retry inside the same turn. If a launcher strips the environment too, or the outer binary predates this hint, Pitlane cannot detect self-wait. Use a single outer wrapper or bound the inner wait with `--timeout`. Forwarding only the lane descriptor does not keep the display record alive after both its holders die.
+
 ### Nesting across lanes
 
-The variable lists one descriptor per enclosing owner, separated by commas, with the innermost last. A run on another lane inside an owner's command acquires that lane normally, waiting or queueing if it is busy, and adds its own descriptor to the list. A run nested further in on any enclosing lane still shares that lane's turn. For example, `default`, then `cpu`, then `default` again does not deadlock. Up to 16 enclosing lanes are recognized.
+`PITLANE_LANE_FD` lists one descriptor per enclosing owner, separated by commas, with the innermost last. A run on another lane inside an owner's command acquires that lane normally, waiting or queueing if it is busy, and adds its own descriptor to the list. A run nested further in on any enclosing lane still shares that lane's turn. For example, `default`, then `cpu`, then `default` again does not deadlock. Up to 16 enclosing lanes are recognized.
 
 Pitlane does not detect deadlocks between owners. If one owner holds `a` and waits for `b` while another holds `b` and waits for `a`, both wait forever. Take lanes in the same order everywhere, or bound the inner wait with `--timeout`.
 

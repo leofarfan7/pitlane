@@ -1258,6 +1258,90 @@ fn doctor_diagnoses_without_changing_anything() {
     assert!(text.contains("problem: state directory"), "{text}");
 }
 
+#[test]
+fn deadline_covers_handoff_and_rechecks() {
+    for with_predecessor in [false, true] {
+        let fx = Fixture::new();
+        let mut holder = spawn(fx.run_helper(&[], "holder", true));
+        wait_for_path(&fx.marker("holder.entered"));
+        let mut ahead = with_predecessor.then(|| queue_waiters(&fx, &["ahead"]).remove(0));
+        let mut timed = spawn(fx.run_helper(&["--timeout=500ms"], "timed", false));
+        timed.wait_for_stderr("waiting");
+        let mut next = spawn(fx.run_helper(&["--timeout=10s"], "next", false));
+        next.wait_for_stderr("waiting");
+
+        // Block either the reread after cancellation or ticket removal
+        // after acquiring the lane. The original deadline must still win.
+        let guard = fs::File::open(queue_dir(&fx).join("lock")).unwrap();
+        guard.try_lock().unwrap();
+        if let Some(first) = ahead.as_mut() {
+            send_signal(first.pid(), "TERM");
+            assert_eq!(first.wait().signal(), Some(SIGTERM));
+        }
+        fx.release("holder");
+        assert!(holder.wait().success());
+        assert_eq!(timed.wait().code(), Some(BUSY));
+        drop(guard);
+        assert!(next.wait().success());
+        assert!(!fx.marker("timed.entered").exists());
+        assert!(!fx.marker("ahead.entered").exists());
+        assert!(fx.marker("next.exited").exists());
+        assert!(fx.probe().status.success());
+        assert!(tickets(&fx).is_empty());
+        assert!(
+            fx.status(&["--json"])
+                .contains(r#""running":null,"waiting":[]"#)
+        );
+        fx.assert_no_overlap();
+    }
+}
+
+#[test]
+fn closed_descriptors_protect_only_while_supervised() {
+    let fx = Fixture::new();
+    let script = format!(
+        r#"
+        {SH_WAIT_FOR}
+        eval "exec $PITLANE_LANE_FD>&-"
+        : > "$1/closed"
+        wait_for "$1/release"
+        : > "$1/done"
+    "#
+    );
+    let mut command = sh(&fx, &script);
+    command.arg(&fx.markers);
+    let mut supervisor = spawn(command);
+    wait_for_path(&fx.marker("closed"));
+    assert_eq!(fx.probe().status.code(), Some(BUSY));
+    send_signal(supervisor.pid(), "KILL");
+    assert_eq!(supervisor.wait().signal(), Some(SIGKILL));
+    assert!(fx.probe().status.success());
+    assert!(!fx.marker("done").exists());
+    fs::write(fx.marker("release"), b"").unwrap();
+    wait_for_path(&fx.marker("done"));
+}
+
+#[test]
+fn abrupt_child_death_at_handoff() {
+    let fx = Fixture::new();
+    let mut holder = spawn(fx.run_helper(&[], "holder", true));
+    wait_for_path(&fx.marker("holder.entered"));
+    let mut victim = spawn(sh(&fx, "kill -KILL $$"));
+    victim.wait_for_stderr("waiting");
+    let mut next = spawn(fx.run_helper(&[], "next", false));
+    next.wait_for_stderr("waiting");
+    fx.release("holder");
+    assert!(holder.wait().success());
+    assert_eq!(victim.wait().signal(), Some(SIGKILL));
+    assert!(next.wait().success());
+    assert!(fx.marker("next.exited").exists());
+    assert!(
+        fx.status(&["--json"])
+            .contains(r#""running":null,"waiting":[]"#)
+    );
+    fx.assert_no_overlap();
+}
+
 /// Bounded stress run for `make test-race`.
 #[test]
 #[ignore = "stress test; run with make test-race"]

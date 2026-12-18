@@ -13,6 +13,7 @@ use std::os::fd::RawFd;
 pub const SIGHUP: c_int = 1;
 pub const SIGINT: c_int = 2;
 pub const SIGQUIT: c_int = 3;
+const SIGKILL: c_int = 9;
 pub const SIGTERM: c_int = 15;
 
 const SIG_DFL: usize = 0;
@@ -80,7 +81,8 @@ pub fn handle_unless_ignored(sig: c_int, handler: extern "C" fn(c_int)) {
 pub fn reraise(sig: c_int) {
     // SAFETY: restoring the default disposition and signalling ourselves.
     unsafe {
-        if signal(sig, SIG_DFL) != SIG_ERR {
+        // SIGKILL always has its default action and rejects signal().
+        if sig == SIGKILL || signal(sig, SIG_DFL) != SIG_ERR {
             kill(getpid(), sig);
         }
     }

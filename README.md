@@ -16,7 +16,7 @@ See [installing](docs/install.md) for release archives, the install script, veri
 
 ## Start developing
 
-Use Rust 1.94 or newer with rustfmt, Clippy and Make.
+Use Rust 1.94 or newer with rustfmt, Clippy and Make. The release CLI fixtures in `make check` also require Git, Python 3 and Node.js.
 
 ```sh
 make check

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercise install.sh against a local archive, in a temporary HOME only.
 #
-# Usage: scripts/test-install.sh <dist-dir> <version>
+# Usage: scripts/test-install.sh <dist-dir> <version> [installer]
 #
 # <dist-dir> holds the archive for this machine from scripts/package.sh. The
 # test writes its own SHA256SUMS next to a copy of it and never touches the
@@ -11,7 +11,7 @@ set -eu
 
 dist=${1:?usage: scripts/test-install.sh <dist-dir> <version>}
 version=${2:?usage: scripts/test-install.sh <dist-dir> <version>}
-installer=$(cd "$(dirname "$0")/.." && pwd)/install.sh
+installer=${3:-$(cd "$(dirname "$0")/.." && pwd)/install.sh}
 
 case $(uname -s) in
     Darwin) os=darwin ;;

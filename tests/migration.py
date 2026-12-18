@@ -133,4 +133,7 @@ class Migration(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--binary"]:
+        CLI = Path(sys.argv[2]).resolve(strict=True)
+        del sys.argv[1:3]
     unittest.main()

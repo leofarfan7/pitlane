@@ -27,6 +27,14 @@ Every participating shell, worktree and agent must run the same Pitlane, and eve
 
 ## Install script
 
+### Moving to 0.1.0
+
+If you use Python Pitlane, complete the [coordinated migration](migration.md). The installer refuses a symlink even with `--force`. Keep the old target and link recoverable while switching.
+
+For a Rust preview, stop new launches and let existing jobs finish. Save the previous binary and its install receipt, if present. After publication, use the verified script below with `--version v0.1.0` for a script-managed installation. For a source build, install into a separate directory and update PATH together across consumers. Check `type -a pitlane`, `pitlane --version` and `pitlane doctor` in fresh shells before resuming. To roll back, drain again and restore the saved executable, receipt and PATH together.
+
+### Using the script
+
 The script downloads the archive for your OS and architecture from GitHub Releases. It verifies the archive against the release's `SHA256SUMS`, checks the version the binary reports, and installs it as `~/.local/bin/pitlane`. It needs `curl`, `tar` and `sha256sum` or `shasum`, and never asks for elevated privileges.
 
 Each release includes the script as an asset, covered by `SHA256SUMS` and the provenance attestation. Read it before running it:

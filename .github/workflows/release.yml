@@ -154,8 +154,39 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  publish:
+  verify:
     needs: assemble
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the assembled candidate outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/formula.py" candidate "$VERSION" "$SHA" --local >/dev/null
+          HOME="$(mktemp -d)"
+          export HOME
+          export PITLANE_STATE_DIR="$HOME/state"
+          export PATH="$HOME/.local/bin:$PATH"
+          sh candidate/install.sh --from "$PWD/candidate" --version "$VERSION"
+          test "$(command -v pitlane)" = "$HOME/.local/bin/pitlane"
+          test "$(pitlane --version)" = "pitlane $VERSION"
+          pitlane doctor
+          python3 "$GITHUB_WORKSPACE/tests/migration.py" --binary "$HOME/.local/bin/pitlane" -v
+          sh "$GITHUB_WORKSPACE/scripts/test-install.sh" candidate "$VERSION" "$PWD/candidate/install.sh"
+
+  publish:
+    needs: verify
     if: inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10

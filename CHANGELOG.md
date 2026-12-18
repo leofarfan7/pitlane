@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.0
+
+Pitlane's first Rust release lets builds and tests take turns across projects on one Mac or Linux machine. Wrap a foreground command with `pitlane run --`, inspect the queue with `pitlane status` or `pitlane watch`, and check your setup with `pitlane doctor`.
+
+**Upgrading from Python requires a coordinated switch.** The runners use separate locks and can run jobs simultaneously. Pause new jobs, drain every queue and keep a rollback copy. Replace direct script calls and Python imports together. Follow the [migration checklist](https://github.com/leofarfan7/pitlane/blob/main/docs/migration.md) before resuming.
+
+For a fresh install or an upgrade from a Rust preview, follow the [installation guide](https://github.com/leofarfan7/pitlane/blob/main/docs/install.md). Verify the archive for your platform and check that every terminal resolves the same executable. Intel Mac coverage uses Rosetta on Apple Silicon.
+
+### Changes
+
 - Documented coordinated migration from the Python runner and tested cutover and rollback across three disposable repositories (#24).
 
 - Require archive execution in CI and recheck release inputs before drafting (#19, #20).

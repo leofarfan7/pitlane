@@ -39,10 +39,52 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
 
+  # Same steps as the release workflow, on the release toolchain: tests on each
+  # target that the runner can execute, then package, smoke and install checks.
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+      - run: scripts/build-dist.sh "$TARGET" dist
+        env:
+          TARGET: ${{ matrix.target }}
+
+  lint-sh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: make lint-sh
+
   ci-required:
-    needs: check
+    needs: [check, package, lint-sh]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.check.result }}" = success
+      - run: |
+          test "${{ needs.check.result }}" = success
+          test "${{ needs.package.result }}" = success
+          test "${{ needs.lint-sh.result }}" = success

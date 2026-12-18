@@ -48,6 +48,22 @@ Default the workflow token to contents read. Pin actions to reviewed full commit
 6. **Distribute.** Update the Homebrew tap through a separate reviewed change using published hashes. Verify fresh install, upgrade, version, doctor and uninstall. Publish to crates.io only after the package name and credentials are established. Prefer narrowly scoped, short-lived publishing credentials.
 7. **Recover.** On failure before publication, inspect any draft and tag before retrying. Never move a tag or overwrite published binaries. For a broken release, document the impact, recommend the previous verified version and ship a corrected patch through the same process. Retry a failed distribution channel against the original verified artifacts.
 
+### Release workflow
+
+`.github/workflows/release.yml` implements steps 3 to 5. Run it from main with **Actions → Release → Run workflow**, or:
+
+```sh
+gh workflow run release.yml --ref main -f version=0.1.0 -f sha=<full main SHA>            # dry run
+gh workflow run release.yml --ref main -f version=0.1.0 -f sha=<full main SHA> -f publish=true
+```
+
+- **Validate.** The ref must be main, the SHA the current main head with a successful `ci-required` check, and the version the one in Cargo.toml. Publishing also requires an unused tag and release name, a license file, a non-development version and a `## <version>` section in CHANGELOG.md, which becomes the release notes. A dry run accepts the `-dev` version and falls back to the Unreleased notes.
+- **Build.** One job per target on the pinned release toolchain (`RELEASE_TOOLCHAIN`, the same version as the CI `package` job). Each runs `scripts/build-dist.sh`: the full test suite where the runner can execute the target, the release build, the archive, a smoke test of the packaged binary and an install test with `install.sh`. Intel macOS runs under Rosetta on Apple Silicon. Each job records its runner and toolchain.
+- **Assemble.** Collects the four archives and `install.sh`, writes and checks `SHA256SUMS`, and writes `MANIFEST.txt` with the source SHA, per-target build records and checksums. The result is the `release-candidate` artifact. A dry run stops here. Download the artifact to test it on clean machines.
+- **Publish.** Only with `publish=true`, in the `release` environment. Rechecks checksums, that main has not moved and that the tag is still unused, records build provenance for the archives and `install.sh`, and creates a **draft** release targeting the SHA. Review the draft and publish it by hand. GitHub creates the tag on publication.
+
+Before the first publication, create the `release` environment limited to the main branch, add yourself as a required reviewer if you want a confirmation step, enable immutable releases and protect `v*` tags. Update `RELEASE_TOOLCHAIN` and the CI `package` toolchain together through a reviewed PR.
+
 ### Maintainer references
 
 - [GitHub rulesets and available branch and tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)

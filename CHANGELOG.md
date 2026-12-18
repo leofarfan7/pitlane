@@ -14,3 +14,6 @@
 - Added `pitlane run --timeout <duration>` to bound queue time. A run that times out exits 75 and the waiters behind it keep their order.
 - Added `pitlane run --label <text>` to set the name shown by status.
 - Added named lanes with `--lane <name>`. Runs nested across lanes keep sharing each enclosing owner's turn.
+- Added release packaging for macOS (Apple Silicon and Intel) and static musl Linux (ARM64 and x86-64). CI tests, packages and smoke-tests every archive. A manual release workflow builds a candidate from an exact main commit with SHA-256 checksums and, when publishing, build provenance and a draft release.
+- Added `install.sh`, which verifies the archive checksum and version, installs into `~/.local/bin` and never replaces or removes a `pitlane` it did not install.
+- Added installation, getting started, troubleshooting and project integration guides, and the `integrate-pitlane` agent skill.

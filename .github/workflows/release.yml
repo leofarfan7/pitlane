@@ -1,0 +1,231 @@
+name: Release
+# Manual only. A dry run (the default) validates, builds, tests and packages
+# the exact main commit and keeps the candidate as a workflow artifact. With
+# publish enabled it also records build provenance and creates a draft
+# release. A maintainer reviews the draft and publishes it by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in Cargo.toml, without the leading v (such as 0.1.0)
+        required: true
+        type: string
+      sha:
+        description: Full commit SHA of main to release
+        required: true
+        type: string
+      publish:
+        description: Create a draft release (leave off for a dry run)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TOOLCHAIN: '1.94.0'
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Check inputs
+        env:
+          REF: ${{ github.ref }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          test "$REF" = refs/heads/main || { echo "::error::run this workflow from main"; exit 1; }
+          echo "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::sha must be a full commit SHA"; exit 1; }
+          echo "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' ||
+            { echo "::error::version must be SemVer without a leading v"; exit 1; }
+          if [ "$PUBLISH" = true ]; then
+            case $VERSION in
+              *-dev*) echo "::error::development versions cannot be published"; exit 1 ;;
+            esac
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Check the commit, version and CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          main=$(git ls-remote "https://github.com/$REPO" refs/heads/main | cut -f 1)
+          test "$main" = "$SHA" || { echo "::error::$SHA is not the current main ($main)"; exit 1; }
+          manifest=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          test "$manifest" = "$VERSION" ||
+            { echo "::error::Cargo.toml has version $manifest, not $VERSION"; exit 1; }
+          passed=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=ci-required" \
+            --jq '[.check_runs[] | select(.conclusion == "success")] | length')
+          test "$passed" -gt 0 || { echo "::error::ci-required has not passed on $SHA"; exit 1; }
+          tag=$(git ls-remote --tags "https://github.com/$REPO" "refs/tags/v$VERSION")
+          if [ "$PUBLISH" = true ]; then
+            test -z "$tag" || { echo "::error::tag v$VERSION already exists"; exit 1; }
+            if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+              echo "::error::a release named v$VERSION already exists"; exit 1
+            fi
+            test -f LICENSE || ls LICENSE-* >/dev/null 2>&1 ||
+              { echo "::error::add a license before publishing a release"; exit 1; }
+            scripts/release-notes.sh "$VERSION" >notes.md
+          else
+            test -z "$tag" || echo "::warning::tag v$VERSION already exists"
+            scripts/release-notes.sh "$VERSION" >notes.md 2>/dev/null ||
+              scripts/release-notes.sh Unreleased >notes.md
+          fi
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Install the release toolchain
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$RELEASE_TOOLCHAIN" --profile minimal --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$RELEASE_TOOLCHAIN" >>"$GITHUB_ENV"
+      - name: Test, build, package and check
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          scripts/build-dist.sh "$TARGET" dist | tee build.log
+          stem=$(scripts/package.sh --stem "$TARGET")
+          {
+            echo "$stem.tar.gz"
+            echo "  target: $TARGET"
+            echo "  runner: $RUNNER_OS $RUNNER_ARCH ($ImageOS $ImageVersion)"
+            echo "  toolchain: $(rustc -V)"
+            echo "  $(grep '^build-dist:' build.log)"
+          } >"dist/$stem.info"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: dist-*
+          path: parts
+          merge-multiple: true
+      - name: Write checksums and manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          mkdir release
+          for stem in pitlane-darwin-arm64 pitlane-darwin-amd64 pitlane-linux-arm64 pitlane-linux-amd64; do
+            cp "parts/$stem.tar.gz" release/
+          done
+          cp install.sh release/
+          (cd release && sha256sum pitlane-*.tar.gz install.sh >SHA256SUMS && sha256sum -c SHA256SUMS)
+          {
+            echo "pitlane $VERSION"
+            echo "source: $SHA"
+            echo
+            cat parts/*.info
+            echo
+            echo "SHA256SUMS:"
+            cat release/SHA256SUMS
+          } >release/MANIFEST.txt
+          cat release/MANIFEST.txt >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-candidate
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: assemble
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: notes
+          path: .
+      - name: Recheck the candidate
+        env:
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          (cd release && sha256sum -c SHA256SUMS)
+          main=$(git ls-remote "https://github.com/$REPO" refs/heads/main | cut -f 1)
+          test "$main" = "$SHA" || { echo "::error::main moved to $main during the run"; exit 1; }
+          tag=$(git ls-remote --tags "https://github.com/$REPO" "refs/tags/v$VERSION")
+          test -z "$tag" || { echo "::error::tag v$VERSION appeared during the run"; exit 1; }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            release/pitlane-*.tar.gz
+            release/install.sh
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          prerelease=
+          case $VERSION in *-*) prerelease=--prerelease ;; esac
+          gh release create "v$VERSION" --repo "$REPO" --draft $prerelease \
+            --target "$SHA" --title "Pitlane v$VERSION" --notes-file notes.md release/*
+          echo "Draft release v$VERSION created. Review it, then publish it by hand." >>"$GITHUB_STEP_SUMMARY"

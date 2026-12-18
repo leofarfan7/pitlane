@@ -1,5 +1,15 @@
 # Installing Pitlane
 
+## Package identity
+
+Use [leofarfan7/pitlane](https://github.com/leofarfan7/pitlane) for this Rust project. The Cargo package and executable are both `pitlane`. Registry publication is disabled and outside v0.1.0. The planned formula is `leofarfan7/tap/pitlane` in `leofarfan7/homebrew-tap`. No tap installation is offered yet.
+
+On 2026-12-18 the [Cargo sparse index](https://index.crates.io/pi/tl/pitlane), Homebrew core formula and cask APIs and the proposed public tap repository returned 404. These checks reserve no names. GitHub has other similarly named projects. The [PyPI Formula 1 tool](https://pypi.org/project/pitlane/) also uses `pitlane`.
+
+Check `type -a pitlane` in your working shell, including inside virtual environments. Keep unrelated executables in place. Use a separate install directory and invoke the trusted Rust binary by absolute path with `doctor`. It reports its own path and version, warns if PATH resolves elsewhere and lists other matches without executing them. Use an absolute path in wrappers or adjust the project PATH before adopting the recipes.
+
+## Availability
+
 **No release has been published yet.** Until v0.1.0 is out, [build from source](#build-from-source). The release instructions below describe how published releases will install.
 
 Pitlane is one executable with no runtime dependencies. Releases provide archives for these platforms, named with the version without its `v`, such as `pitlane-0.1.0-darwin-arm64.tar.gz`. Each holds a directory of the same name with the `pitlane` binary, the README and changelog, and the license.

@@ -16,7 +16,7 @@ See [installing](docs/install.md) for release archives, the install script, veri
 
 ## Start developing
 
-Use Rust 1.94 or newer with rustfmt, Clippy and Make. The release CLI fixtures in `make check` also require Git, Python 3 and Node.js.
+Use Rust 1.94 or newer with rustfmt, Clippy, Make, Git, Node.js and Python 3.
 
 ```sh
 make check
@@ -24,6 +24,6 @@ make test-race
 cargo run --locked -- --help
 ```
 
-[Start with the first implementation task](docs/first-task.md). Read the [roadmap](docs/roadmap.md) for the intended CLI and the [maintainer checklist](docs/maintaining.md) for repository setup.
+Choose the next numbered step in the [open milestone](https://github.com/leofarfan7/pitlane/milestone/1). Read the [CLI contract](docs/cli.md), [architecture](docs/architecture.md), [roadmap](docs/roadmap.md) and [maintainer checklist](docs/maintaining.md).
 
-See [contributing](CONTRIBUTING.md), [agent instructions](AGENTS.md) and [security reporting](SECURITY.md). Releases are built by a manual workflow and stay unpublished pending license and package-name review.
+See [contributing](CONTRIBUTING.md), [agent instructions](AGENTS.md) and [security reporting](SECURITY.md). Pitlane is [MIT licensed](LICENSE). Releases require separate approval. Check [package identity](docs/install.md#package-identity) before installing alongside another tool named pitlane.

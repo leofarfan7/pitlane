@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added weekly Rust advisory checks and documented main protection (#15).
+- Adopted the MIT license and documented package identity and executable conflicts (#16).
+- Updated contributor instructions and documented queue architecture (#17).
+- Tested direct pytest and xdist controller integration in disposable projects (#18).
+
 - Nested runs now exit 75 with a diagnostic if a launcher drops the lane descriptor but retains the enclosing lane hint. Documented Python and Node forwarding (#11).
 - Applied no-wait and timeout limits to initial queue inspection and handoff (#12).
 - Fixed SIGKILL propagation and added repeated cancellation and recovery checks (#13).

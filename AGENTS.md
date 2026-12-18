@@ -1,16 +1,16 @@
 # Pitlane development
 
-Read README.md, docs/first-task.md and the relevant sections of docs/roadmap.md first. Check git status and existing branches before editing. The roadmap describes intended behavior. Tests and the current source establish what works today.
+Read README.md, docs/cli.md and docs/architecture.md first. Check the relevant roadmap section for design goals and the source and tests for current behavior.
 
-## First session
+## Starting work
 
-If asked to begin implementation, start with the first incomplete acceptance test in docs/first-task.md. Run make check for a baseline. Use the local main commit as the base while origin is empty. The initial local commit may still need an authorized bootstrap push. Do not initialize a second history. Once origin/main exists, fetch and check for divergence before branching.
+Use the requested issue or the first open step whose dependencies are complete in the [ordered milestone](https://github.com/leofarfan7/pitlane/milestone/1). Sort by the numeric title prefix. Read acceptance criteria and comments. Follow [CONTRIBUTING.md](CONTRIBUTING.md) to inspect existing branches, fetch, check divergence, create an issue-numbered worktree and run a baseline. Start with the first uncovered acceptance test.
 
 ## Working rules
 
 - Work in this session. Never delegate unless the user explicitly names the agent to launch.
 - Use dedicated worktrees and short-lived hyphenated branches. Preserve unrelated edits. Use apply_patch for edits. Never reset, force push or discard someone else's work.
-- Keep scope issue-sized. Read existing issues when available. Put acceptance criteria in the issue and track deferred work without duplicates. Use docs/first-task.md as the local brief until issue creation is authorized.
+- Keep scope issue-sized. Track deferred work without duplicates. Create issues only when authorized.
 - Prefer stable Rust and the standard library. Justify new dependencies. Commit Cargo.lock. Keep comments focused on non-obvious constraints. Document decisions affecting compatibility, cancellation, privacy and recovery.
 - Preserve command arguments, terminal behavior and exit status. Keep diagnostic messages on stderr. No implicit network calls, telemetry, daemon or root requirement.
 - Run tests only with isolated temporary state and synthetic fixtures. Never touch the live queue, unlink active locks, terminate unrelated processes or replace an installed executable. Never include personal paths, credentials or private project data in public files.
@@ -20,7 +20,7 @@ If asked to begin implementation, start with the first incomplete acceptance tes
 
 - `make fmt` rewrites formatting. `make lint` checks rustfmt and Clippy.
 - `make test` runs binary unit tests. `make test-integration` runs the CLI suites.
-- `make build` builds the release profile. `make check` runs the complete local gate.
+- `make build` builds the release profile. `make check` runs the complete local gate. Also run `make test-race` for repeated contention.
 - Use `cargo run --locked -- --help` for the development CLI. Never rely on a global pitlane executable for validation.
 
 ## GitHub and delivery

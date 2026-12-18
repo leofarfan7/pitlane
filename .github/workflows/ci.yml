@@ -39,6 +39,15 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
 
+      - name: Test disposable project integrations
+        if: matrix.rust == 'stable'
+        run: |
+          python3 -c 'import sys; assert sys.version_info >= (3, 10)'
+          python3 -m venv "$RUNNER_TEMP/recipes"
+          source "$RUNNER_TEMP/recipes/bin/activate"
+          python -m pip install pytest==9.2.0 pytest-xdist==3.9.0
+          make test-recipes
+
   # Same steps as the release workflow, on the release toolchain: tests on each
   # target that the runner can execute, then package, smoke and install checks.
   package:

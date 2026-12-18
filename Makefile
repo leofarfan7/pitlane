@@ -31,10 +31,10 @@ check: lint test test-integration build
 	./target/release/pitlane --version
 	python3 tests/contract.py
 
-# Integration guide recipes in disposable projects. Needs make, npm, pytest
-# and cargo.
+# Integration guide recipes in disposable projects. Needs make, npm, pytest,
+# pytest-xdist and cargo.
 test-recipes: build
-	scripts/test-recipes.sh target/release/pitlane
+	python3 tests/pytest_recipe.py target/release/pitlane
 
 lint-sh:
 	shellcheck install.sh scripts/*.sh

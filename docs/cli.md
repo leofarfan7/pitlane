@@ -87,7 +87,11 @@ Status is read-only. It never takes the lane, creates no files or directories, a
 pitlane watch [--lane <name>] [--interval <duration>]
 ```
 
-Shows the status view and refreshes it every second, or every `--interval`, until interrupted. On a terminal it redraws the screen in place. When stdout is redirected, it prints plain snapshots separated by blank lines, without escape sequences. Watch reads like `status` and exits 0 when its output is closed.
+On an interactive terminal, watch opens a separate screen and restores your shell when you exit. It refreshes every second or every `--interval`. The top row names the lane. The running job shows elapsed time and the numbered queue shows time spent waiting. Narrow windows shorten labels and can hide directory names. Use `pitlane status` for the full list.
+
+Press ↑ or ↓ (or `k` and `j`) to scroll, `g` for the first waiter, `r` to refresh and `q` to quit. Ctrl-C also exits, including when stdin is redirected. Quitting watch leaves jobs alone. Set `NO_COLOR=1` for a monochrome dashboard.
+
+With redirected stdout or `TERM=dumb`, watch prints plain snapshots separated by blank lines without escape sequences. Watch reads like `status` and exits 0 when its output is closed.
 
 ## `pitlane doctor`
 

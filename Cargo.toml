@@ -1,6 +1,6 @@
 [package]
 name = "pitlane"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 description = "Coordinate local workloads across terminals and Git worktrees"
@@ -8,3 +8,7 @@ repository = "https://github.com/leofarfan7/pitlane"
 license = "MIT"
 include = ["/src/**/*.rs", "/tests/*.rs", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 publish = false
+
+[dependencies]
+libc = "0.2"
+unicode-width = "0.2"

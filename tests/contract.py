@@ -71,7 +71,7 @@ class Contract(unittest.TestCase):
             with self.subTest(sig=sig):
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 65, 0, 0))
                 with sp.Popen([CLI, "watch", "--interval=30s"], env=dict(
-                        self.env, TERM="xterm-256color", NO_COLOR="1"),
+                        self.env, TERM="xterm-256color", NO_COLOR="1", PITLANE_MOUSE="1"),
                         stdin=slave, stdout=slave, stderr=slave) as proc:
                     try:
                         frame = read_until(stream, b"Pitlane")
@@ -85,7 +85,10 @@ class Contract(unittest.TestCase):
                         else:
                             os.write(master, b"q")
                         self.assertEqual(proc.wait(timeout=3), -sig if sig else 0)
-                        self.assertIn(b"\x1b[?25h", read_until(stream, b"\x1b[?1049l"))
+                        restored = read_until(stream, b"\x1b[?1049l")
+                        self.assertIn(b"\x1b[?25h", restored)
+                        self.assertIn(b"\x1b[?1000l", restored)
+                        self.assertIn(b"\x1b[?1006l", restored)
                         self.assertEqual(settings(), original)
                     finally:
                         if proc.poll() is None:
@@ -102,19 +105,27 @@ class Contract(unittest.TestCase):
         stream = os.fdopen(master, "rb", closefd=False)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 5, 50, 0, 0))
         with sp.Popen([CLI, "watch", "--interval=50ms"], stdin=slave, stdout=slave,
-                      stderr=slave, env=dict(self.env, TERM="xterm")) as proc:
+                      stderr=slave, env=dict(self.env, TERM="xterm", PITLANE_MOUSE="1")) as proc:
             try:
                 frame = read_until(stream, b"quit")
                 self.assertIn(b"build", frame)
                 self.assertIn(b"first", frame)
                 self.assertNotIn(b"second", frame)
+                self.assertIn(b"\x1b[?1006h", frame)
                 os.write(master, b"\x1b[B")
                 delta = read_until(stream, b"second")
                 os.write(master, b"k")
                 delta += read_until(stream, b"first")
                 self.assertNotIn(b"\x1b[2J", delta)
                 self.assertNotIn(b"\n", frame + delta)
-                os.write(master, b"q")
+                os.write(master, b"\x1b[<65;6;4M")
+                read_until(stream, b"second")
+                os.write(master, b"\x1b[<0;6;4M\x1b[<0;6;4m")
+                detail = read_until(stream, b"PID")
+                self.assertIn(b"second", detail)
+                os.write(master, b"\r")
+                read_until(stream, b"build")
+                os.write(master, b"\x1b[<0;4;5M")
                 self.assertEqual(proc.wait(timeout=3), 0)
             finally:
                 if proc.poll() is None:

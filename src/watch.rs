@@ -1,5 +1,7 @@
 //! Interactive watch. Keep terminal state local to the foreground observer.
+mod input;
 mod layout;
+use input::{Action, Decoder};
 
 use crate::{COORDINATION_ERROR, emit, lane, record, status, sys};
 use std::io::{self, IsTerminal};
@@ -48,7 +50,8 @@ fn run(name: &str, interval: Duration) -> io::Result<()> {
     let mut refreshed = Instant::now();
     let mut now = record::now();
     let mut screen = Screen::open();
-    let mut offset = 0usize;
+    let mut state = layout::State::default();
+    let mut decoder = Decoder::default();
     let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut dirty = true;
     let mut refresh = false;
@@ -67,7 +70,7 @@ fn run(name: &str, interval: Duration) -> io::Result<()> {
                 color,
                 keys: screen.saved.is_some(),
             };
-            let rows = view.rows(&snapshot, now, &mut offset);
+            let rows = view.rows(&snapshot, now, &mut state);
             if screen.draw(size, rows).is_err() {
                 break;
             }
@@ -76,13 +79,14 @@ fn run(name: &str, interval: Duration) -> io::Result<()> {
         let wait = interval
             .saturating_sub(refreshed.elapsed())
             .min(Duration::from_millis(100));
-        match screen.key(wait) {
-            Some(b'q' | b'Q') => break,
-            Some(b'j' | b'B') => offset = offset.saturating_add(1),
-            Some(b'k' | b'A') => offset = offset.saturating_sub(1),
-            Some(b'g') => offset = 0,
-            Some(b'r') => refresh = true,
-            _ => continue,
+        let Some(byte) = screen.key(wait) else {
+            continue;
+        };
+        match decoder.push(byte, &state.hits) {
+            Some(Action::Quit) => break,
+            Some(Action::Refresh) => refresh = true,
+            Some(action) => state.navigate(action, &snapshot),
+            None => continue,
         }
         dirty = true;
     }
@@ -106,6 +110,7 @@ fn dimensions() -> (usize, usize) {
 
 #[derive(Default)]
 struct Screen {
+    mouse: bool,
     saved: Option<libc::termios>,
     size: (usize, usize),
     rows: Vec<String>,
@@ -132,6 +137,11 @@ impl Screen {
             }
         }
         let _ = emit("\x1b[?1049h\x1b[?25l");
+        screen.mouse =
+            screen.saved.is_some() && std::env::var("PITLANE_MOUSE").as_deref() != Ok("0");
+        if screen.mouse {
+            let _ = emit("\x1b[?1006h\x1b[?1000h");
+        }
         screen
     }
 
@@ -180,6 +190,9 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = emit("\x1b[?1000l\x1b[?1006l");
+        }
         if let Some(saved) = &self.saved {
             // SAFETY: saved was read from the same terminal on entry.
             unsafe { libc::tcsetattr(0, libc::TCSANOW, saved) };

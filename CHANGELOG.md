@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Redesigned `pitlane watch` as a scrollable dashboard that restores the shell on exit. Press `q` to quit, `r` to refresh or use the arrow keys to browse a long queue. Redirected output stays plain.
+- Redesigned `pitlane watch` as a dashboard that restores the shell on exit. Click a job or press Enter to inspect it. Use the wheel or arrow keys to browse, `r` to refresh and `q` to quit. Redirected output stays plain.
 
 ## 0.1.0
 

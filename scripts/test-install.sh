@@ -90,6 +90,14 @@ installer_in "$bin" --version 0.0.1 || fail "rollback failed: $(log)"
 installer_in "$bin" || fail "upgrade failed: $(log)"
 [ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "upgrade digest"
 
+# A broken receipt must not leave the old executable replaced on error.
+mv "$receipt" "$work/saved-receipt"
+mkdir "$receipt"
+if installer_in "$bin" --version 0.0.1 --force; then fail "accepted receipt directory"; fi
+[ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "receipt error changed the executable"
+rmdir "$receipt"
+mv "$work/saved-receipt" "$receipt"
+
 # A bad digest installs nothing and keeps the previous binary.
 printf '%s  %s\n' 0000000000000000000000000000000000000000000000000000000000000000 "$archive" \
     >"$release/SHA256SUMS"

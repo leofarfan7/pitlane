@@ -21,6 +21,9 @@ def formula(directory, version, source, local):
     platforms = {"darwin": "macos", "linux": "linux"}
     arches = {"arm64": "arm", "amd64": "intel"}
     files = [f"pitlane-{version}-{os}-{arch}.tar.gz" for os in platforms for arch in arches]
+    expected = set(files) | {"install.sh", "SHA256SUMS", "MANIFEST.txt"}
+    if {entry.name for entry in directory.iterdir()} != expected:
+        raise ValueError("unexpected or incomplete release asset set")
     hashes = {}
     for name in files + ["install.sh"]:
         digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
@@ -40,14 +43,6 @@ def formula(directory, version, source, local):
         '  homepage "https://github.com/leofarfan7/pitlane"',
         f'  version "{version}"',
         '  license "MIT"',
-        "",
-        "  on_arm do",
-        "    depends_on arch: :arm64",
-        "  end",
-        "",
-        "  on_intel do",
-        "    depends_on arch: :x86_64",
-        "  end",
     ]
     for os, system in platforms.items():
         lines.extend(["", f"  on_{system} do"])
@@ -62,6 +57,14 @@ def formula(directory, version, source, local):
             ])
         lines[-1] = "  end"
     lines.extend([
+        "",
+        "  on_arm do",
+        "    depends_on arch: :arm64",
+        "  end",
+        "",
+        "  on_intel do",
+        "    depends_on arch: :x86_64",
+        "  end",
         "",
         "  def install",
         '    bin.install "pitlane"',

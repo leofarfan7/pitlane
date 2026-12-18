@@ -4,7 +4,7 @@ Make heavy commands take turns on one Mac or Linux machine. Wrap a test suite in
 
 ## Try it in two terminals
 
-In a directory called `api`, start a short stand-in for a build.
+[Install the preview](#install) first. In a directory called `api`, start a short stand-in for a build.
 
 ```sh
 pitlane run --label build -- sleep 20
@@ -35,7 +35,6 @@ done
 ```
 
 If status runs before the waiter registers, run it again. Only wrapped commands sharing the same user, local state directory and lane take turns. Each command still controls its own worker count. Use your test runner’s worker options to limit parallelism within a turn.
-
 
 ## Install
 

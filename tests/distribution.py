@@ -78,6 +78,10 @@ class Distribution(unittest.TestCase):
             self.assertIn(f"/releases/download/v1.2.3/{name}", result.stdout)
             self.assertIn(hashlib.sha256(name.encode()).hexdigest(), result.stdout)
         self.assertNotEqual(self.invoke(*command, "b" * 40).returncode, 0)
+        extra = self.root / "unverified"
+        extra.touch()
+        self.assertNotEqual(self.invoke(*command, SHA).returncode, 0)
+        extra.unlink()
         (self.root / assets[1]).write_bytes(b"corrupt")
         self.assertNotEqual(self.invoke(*command, SHA).returncode, 0)
 

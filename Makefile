@@ -30,6 +30,7 @@ build:
 check: lint test test-integration build
 	./target/release/pitlane --version
 	python3 tests/contract.py
+	python3 tests/distribution.py
 
 # Integration guide recipes in disposable projects. Needs make, npm, pytest,
 # pytest-xdist and cargo.

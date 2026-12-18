@@ -10,35 +10,21 @@ pitlane doctor
 
 ## Take turns
 
-Open two terminals, in any directories or repositories:
+Try the [two-terminal demo](../README.md#try-it-in-two-terminals) or run these in two shells as the same user. Start the second while the first is sleeping.
 
 ```sh
 # Terminal 1
-pitlane run -- sleep 20
+pitlane run --label build -- sleep 20
 
 # Terminal 2
-pitlane run -- echo done
+pitlane run --label tests -- echo done
 ```
 
-Terminal 2 prints a `waiting` line on stderr, then `acquired` when the first command finishes, and then runs `echo done`. When the lane is free Pitlane prints nothing, so wrapped commands look and behave as before: same arguments, working directory, environment, terminal, output and exit status.
-
-`pitlane -- <command>` is a short form of `pitlane run -- <command>`.
+Terminal 2 prints `waiting` on stderr, then `acquired` and finally `done`. A free lane adds no output. Arguments, working directory, terminal and exit status pass through. Use `pitlane -- <command>` for the short form.
 
 ## See who is running
 
-```sh
-pitlane status
-```
-
-```text
-Pitlane • default
-
-RUNNING
-● sleep      api        00:07
-
-WAITING
-1 echo       web        00:03
-```
+From another prompt, try `pitlane status` while the second command waits.
 
 Each row shows a label, the base name of the working directory and how long the run has been running or waiting. The label defaults to the program name. Set a clearer one with `--label`:
 

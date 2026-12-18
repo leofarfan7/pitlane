@@ -5,7 +5,7 @@
 #        sh install.sh --uninstall [--dir <dir>] [--force]
 #
 # Downloads the archive for this OS and architecture, checks it against the
-# release's SHA256SUMS and installs bin/pitlane into ~/.local/bin by default.
+# release's SHA256SUMS and installs pitlane into ~/.local/bin by default.
 # It never replaces a file it did not install unless --force is given.
 set -eu
 
@@ -67,12 +67,13 @@ receipt=$receipt_dir/install-receipt
 
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d ' ' -f 1
+        sum=$(sha256sum <"$1") || return 1
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | cut -d ' ' -f 1
+        sum=$(shasum -a 256 <"$1") || return 1
     else
         die "need sha256sum or shasum to verify downloads"
     fi
+    printf '%s\n' "${sum%% *}"
 }
 
 receipt_field() {
@@ -84,8 +85,14 @@ receipt_field() {
 installed_by_us() {
     if [ ! -f "$dest" ] || [ -L "$dest" ]; then return 1; fi
     [ "$(receipt_field path)" = "$dest" ] || return 1
-    [ "$(sha256 "$dest")" = "$(receipt_field sha256)" ]
+    current=$(sha256 "$dest") || return 1
+    [ "$current" = "$(receipt_field sha256)" ]
 }
+
+[ ! -L "$dest" ] || die "refusing symlink at $dest"
+[ ! -e "$dest" ] || [ -f "$dest" ] || die "expected a regular file at $dest"
+[ ! -L "$receipt" ] || die "refusing symlink at $receipt"
+[ ! -e "$receipt" ] || [ -f "$receipt" ] || die "invalid receipt at $receipt"
 
 if [ "$uninstall" -eq 1 ]; then
     if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
@@ -118,7 +125,7 @@ fetch() {
     # fetch <name> <output>
     case $base in
         https://*)
-            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$base/$1" ||
+            curl -q --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$base/$1" ||
                 die "could not download $base/$1; check the version and that this platform is supported"
             ;;
         *)
@@ -138,10 +145,11 @@ if [ -n "$from" ]; then
 else
     command -v curl >/dev/null 2>&1 || die "curl is required to download releases"
     if [ -z "$version" ]; then
-        latest=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
+        latest=$(curl -q --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
             "https://github.com/$repo/releases/latest") || die "could not find the latest release"
         version=${latest##*/tag/}
         [ "$version" != "$latest" ] || die "no published release found"
+        case $version in *-*) die "latest release is not stable; specify --version" ;; esac
     fi
 fi
 case $version in
@@ -149,6 +157,9 @@ case $version in
     [0-9]*) version=v$version ;;
     *) die "invalid version: $version" ;;
 esac
+case $version in *[!0-9A-Za-z.-]*) die "invalid version: $version" ;; esac
+printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' ||
+    die "invalid version: $version"
 stem=pitlane-${version#v}-$os-$arch
 archive=$stem.tar.gz
 if [ -z "$from" ]; then
@@ -162,34 +173,48 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then
 fi
 
 work=$(mktemp -d)
-tmp=$dir/.pitlane.install.$$
-trap 'rm -rf "$work"; rm -f "$tmp"' EXIT
+stage=
+records=
+cleanup() {
+    rm -rf "$work"
+    if [ -n "$stage" ]; then rm -rf "$stage"; fi
+    if [ -n "$records" ]; then rm -rf "$records"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 say "downloading $archive $version"
 fetch "$archive" "$work/$archive"
 fetch SHA256SUMS "$work/SHA256SUMS"
 
-expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "$work/SHA256SUMS")
+expected=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; if (++n > 1) exit 1 }' "$work/SHA256SUMS") ||
+    die "ambiguous checksum entries for $archive"
 [ -n "$expected" ] || die "SHA256SUMS has no entry for $archive"
 actual=$(sha256 "$work/$archive")
 [ "$actual" = "$expected" ] || die "checksum mismatch for $archive: expected $expected, got $actual"
 
-tar -xzf "$work/$archive" -C "$work"
-new=$work/$stem/pitlane
-[ -f "$new" ] || die "$archive does not contain $stem/pitlane"
+new=$work/pitlane
+tar -xOzf "$work/$archive" "$stem/pitlane" >"$new" &&
+    [ -s "$new" ] || die "$archive does not contain $stem/pitlane"
 chmod 0755 "$new"
 reported=$("$new" --version) || die "the downloaded pitlane does not run on this machine"
 [ "$reported" = "pitlane ${version#v}" ] ||
     die "the downloaded binary reports '$reported', expected 'pitlane ${version#v}'"
 
-mkdir -p "$dir"
-cp "$new" "$tmp"
-chmod 0755 "$tmp"
-mv -f "$tmp" "$dest"
-
-mkdir -p "$receipt_dir"
-printf 'path=%s\nsha256=%s\nversion=%s\n' "$dest" "$(sha256 "$dest")" "$version" >"$receipt.$$"
-mv -f "$receipt.$$" "$receipt"
+mkdir -p "$dir" "$receipt_dir"
+stage=$(mktemp -d "$dir/.pitlane-install.XXXXXXXX")
+records=$(mktemp -d "$receipt_dir/.receipt.XXXXXXXX")
+cp "$new" "$stage/pitlane"
+chmod 0755 "$stage/pitlane"
+digest=$(sha256 "$stage/pitlane")
+printf 'path=%s\nsha256=%s\nversion=%s\n' "$dest" "$digest" "$version" >"$records/new"
+# Keep the previous executable until all receipt writes have succeeded.
+if [ -f "$receipt" ]; then cp "$receipt" "$records/old"; fi
+mv -f "$records/new" "$receipt"
+if ! mv -f "$stage/pitlane" "$dest"; then
+    if [ -f "$records/old" ]; then mv -f "$records/old" "$receipt"; else rm -f "$receipt"; fi
+    die "could not install $dest"
+fi
 
 say "installed pitlane ${version#v} to $dest"
 case ":${PATH:-}:" in

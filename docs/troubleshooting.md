@@ -17,10 +17,10 @@ If the first command's supervisor was killed, its command keeps the lane, unless
 
 ## A command waits and nothing seems to run
 
-Run `pitlane status` to see the owner and the queue. The owner row shows its label, directory and process ID (`status --json` has the `pid`).
+Run `pitlane status` to see labels and directory names. Use `pitlane status --json` for the ordered `waiting` array and `running.pid`. The PID identifies a supervisor that may already have exited. Never signal a process based on this field alone.
 
 - **The owner is still working.** Wait, or stop that command yourself if you started it.
-- **The owner's command finished but its background processes are still running.** When the supervisor was killed abruptly, those processes keep the lane until they exit. Stop them to release it.
+- **The supervisor exited abruptly.** A surviving child or background process may still hold the inherited lock descriptor. Wait for it to finish or stop only a job you own and have identified independently. Normal foreground completion explicitly unlocks the descriptor.
 - **A waiter ahead of you is stopped**, for example with Ctrl-Z. It holds up the queue until it continues or exits. Resume it with `fg`, or end it.
 - **Two lanes wait for each other.** Pitlane does not detect deadlocks between owners on different lanes. Take lanes in the same order everywhere, or use `--timeout`.
 
@@ -28,7 +28,7 @@ You never need to delete a lock file. The kernel releases a lane when the proces
 
 ## Exit status 75
 
-The lane was busy with `--no-wait`, or `--timeout` expired before the turn came. The command did not start. Pitlane prints `pitlane: the default lane is busy` or `pitlane: timed out waiting for the default lane` on stderr, with your lane name. A wrapped command can itself exit with 75, so check stderr when it matters.
+Check stderr. A busy lane with `--no-wait`, an expired wait timeout or an unverifiable enclosing turn can all prevent startup. If a nested launcher drops inherited descriptors, wrap the outer pipeline once and see [nested runs](cli.md#nested-runs). A wrapped command can itself exit with 75.
 
 ## Exit status 70
 

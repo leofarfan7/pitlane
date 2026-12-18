@@ -70,6 +70,34 @@ grep -qx "path=$bin/pitlane" "$receipt" || fail "receipt missing path"
 installer_in "$bin" || fail "reinstall failed: $(log)"
 installed=$(sha256 "$bin/pitlane")
 
+cat "$release/SHA256SUMS" >"$work/row"
+cat "$work/row" >>"$release/SHA256SUMS"
+if installer_in "$bin"; then fail "accepted duplicate checksums"; fi
+grep -q 'ambiguous' "$work/log" || fail "unclear duplicate error: $(log)"
+good_sums
+
+if installer_in "$bin" --version 'v1/../../other'; then fail "accepted malformed tag"; fi
+grep -q 'invalid version' "$work/log" || fail "did not validate version before lookup"
+
+# Install a distinct fixture version, then upgrade to the real archive.
+old=pitlane-0.0.1-$os-$arch
+mkdir "$work/$old"
+printf '#!/bin/sh\necho "pitlane 0.0.1"\n' >"$work/$old/pitlane"
+tar -czf "$release/$old.tar.gz" -C "$work" "$old"
+printf '%s  %s\n' "$(sha256 "$release/$old.tar.gz")" "$old.tar.gz" >>"$release/SHA256SUMS"
+installer_in "$bin" --version 0.0.1 || fail "rollback failed: $(log)"
+[ "$("$bin/pitlane" --version)" = "pitlane 0.0.1" ] || fail "rollback version"
+installer_in "$bin" || fail "upgrade failed: $(log)"
+[ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "upgrade digest"
+
+# A broken receipt must not leave the old executable replaced on error.
+mv "$receipt" "$work/saved-receipt"
+mkdir "$receipt"
+if installer_in "$bin" --version 0.0.1 --force; then fail "accepted receipt directory"; fi
+[ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "receipt error changed the executable"
+rmdir "$receipt"
+mv "$work/saved-receipt" "$receipt"
+
 # A bad digest installs nothing and keeps the previous binary.
 printf '%s  %s\n' 0000000000000000000000000000000000000000000000000000000000000000 "$archive" \
     >"$release/SHA256SUMS"
@@ -122,6 +150,27 @@ mkdir "$linked"
 ln -s "$bin/pitlane" "$linked/pitlane"
 if installer_in "$linked"; then fail "replaced a symlink"; fi
 [ -L "$linked/pitlane" ] || fail "symlink was replaced"
+if installer_in "$linked" --force; then fail "forced install followed a symlink"; fi
+if HOME="$work/home" sh "$installer" --uninstall --force --dir "$linked" 2>"$work/log"; then
+    fail "forced uninstall removed a symlink"
+fi
+
+# Simulate GitHub's latest redirect and an interrupted HTTPS transfer.
+mkdir "$work/tools"
+cat >"$work/tools/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    */releases/latest) printf 'https://github.com/leofarfan7/pitlane/releases/tag/v1.2.3' ;;
+    */releases/download/v1.2.3/pitlane-1.2.3-*.tar.gz) echo interrupted >&2; exit 18 ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x "$work/tools/curl"
+if PATH="$work/tools:$PATH" HOME="$work/home" PITLANE_VERSION='' sh "$installer" 2>"$work/log"; then
+    fail "installed despite interrupted transfer"
+fi
+grep -q interrupted "$work/log" || fail "latest stable URL not requested"
+[ ! -e "$work/home/.local/bin/pitlane" ] || fail "partial download installed"
 
 # --force replaces the foreign file.
 installer_in "$bin" --force || fail "forced install failed: $(log)"

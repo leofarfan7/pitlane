@@ -42,6 +42,7 @@ else
 fi
 
 cargo build --locked --release --target "$target"
+scripts/check-binary.sh "$target"
 scripts/package.sh "$target" "$out"
 
 if [ "$runnable" = yes ]; then

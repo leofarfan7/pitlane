@@ -113,18 +113,16 @@ case $(uname -m) in
     x86_64 | amd64) arch=amd64 ;;
     *) die "unsupported architecture: $(uname -m)" ;;
 esac
-stem=pitlane-$os-$arch
-archive=$stem.tar.gz
 
 fetch() {
     # fetch <name> <output>
     case $base in
         https://*)
             curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$base/$1" ||
-                die "could not download $base/$1"
+                die "could not download $base/$1; check the version and that this platform is supported"
             ;;
         *)
-            [ -f "$base/$1" ] || die "missing $base/$1"
+            [ -f "$base/$1" ] || die "$base has no $1; check the version and that this platform is supported"
             cp "$base/$1" "$2"
             ;;
     esac
@@ -151,6 +149,8 @@ case $version in
     [0-9]*) version=v$version ;;
     *) die "invalid version: $version" ;;
 esac
+stem=pitlane-${version#v}-$os-$arch
+archive=$stem.tar.gz
 if [ -z "$from" ]; then
     base=https://github.com/$repo/releases/download/$version
 fi

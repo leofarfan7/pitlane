@@ -1,4 +1,4 @@
-.PHONY: fmt lint lint-sh test test-integration test-race build check package
+.PHONY: fmt lint lint-sh test test-integration test-race test-recipes build check package
 # Distribution target for `make package`. Linux builds use static musl.
 TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p' | sed 's/-gnu$$/-musl/')
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -25,6 +25,11 @@ build:
 
 check: lint test test-integration build
 	./target/release/pitlane --version
+
+# Integration guide recipes in disposable projects. Needs make, npm, pytest
+# and cargo.
+test-recipes: build
+	scripts/test-recipes.sh target/release/pitlane
 
 lint-sh:
 	shellcheck install.sh scripts/*.sh

@@ -2,14 +2,14 @@
 
 **No release has been published yet.** Until v0.1.0 is out, [build from source](#build-from-source). The release instructions below describe how published releases will install.
 
-Pitlane is one executable with no runtime dependencies. Releases provide archives for these platforms:
+Pitlane is one executable with no runtime dependencies. Releases provide archives for these platforms, named with the version without its `v`, such as `pitlane-0.1.0-darwin-arm64.tar.gz`. Each holds a directory of the same name with the `pitlane` binary, the README and changelog, and the license.
 
 | Platform | Archive | Tested in CI |
 | --- | --- | --- |
-| macOS on Apple Silicon | `pitlane-darwin-arm64.tar.gz` | Natively |
-| macOS on Intel | `pitlane-darwin-amd64.tar.gz` | Under Rosetta on Apple Silicon |
-| Linux on ARM64 | `pitlane-linux-arm64.tar.gz` | Natively, static musl build |
-| Linux on x86-64 | `pitlane-linux-amd64.tar.gz` | Natively, static musl build |
+| macOS on Apple Silicon | `pitlane-<version>-darwin-arm64.tar.gz` | Natively |
+| macOS on Intel | `pitlane-<version>-darwin-amd64.tar.gz` | Under Rosetta on Apple Silicon |
+| Linux on ARM64 | `pitlane-<version>-linux-arm64.tar.gz` | Natively, static musl build |
+| Linux on x86-64 | `pitlane-<version>-linux-amd64.tar.gz` | Natively, static musl build |
 
 The macOS builds need macOS 11 or later on Apple Silicon and 10.12 or later on Intel, the defaults of the Rust toolchain. The Linux builds are statically linked and do not depend on the system C library.
 
@@ -47,15 +47,15 @@ If the install directory is not on `PATH`, the script prints the line to add to 
 Download the archive for your platform and `SHA256SUMS` from the release page, then verify and install:
 
 ```sh
-version=v0.1.0
-archive=pitlane-darwin-arm64.tar.gz
-base=https://github.com/leofarfan7/pitlane/releases/download/$version
-curl -fsSLO "$base/$archive"
+version=0.1.0
+stem=pitlane-$version-darwin-arm64
+base=https://github.com/leofarfan7/pitlane/releases/download/v$version
+curl -fsSLO "$base/$stem.tar.gz"
 curl -fsSLO "$base/SHA256SUMS"
-grep " $archive\$" SHA256SUMS | shasum -a 256 -c -   # sha256sum -c - on Linux
-tar -xzf "$archive"
+grep " $stem.tar.gz\$" SHA256SUMS | shasum -a 256 -c -   # sha256sum -c - on Linux
+tar -xzf "$stem.tar.gz"
 mkdir -p ~/.local/bin
-cp pitlane-darwin-arm64/pitlane ~/.local/bin/pitlane
+cp "$stem/pitlane" ~/.local/bin/pitlane
 pitlane --version
 ```
 
@@ -64,10 +64,25 @@ pitlane --version
 Each release archive and the install script carry a build provenance attestation from the release workflow. With the GitHub CLI:
 
 ```sh
-gh attestation verify pitlane-darwin-arm64.tar.gz --repo leofarfan7/pitlane
+gh attestation verify pitlane-0.1.0-darwin-arm64.tar.gz --repo leofarfan7/pitlane \
+  --signer-workflow leofarfan7/pitlane/.github/workflows/release.yml
 ```
 
 This confirms that the archive was built by this repository's release workflow from the commit named in the attestation.
+
+### What you are trusting
+
+The checksum proves that the archive matches `SHA256SUMS` from the same release. Both come from GitHub Releases over HTTPS, so on their own they protect against corrupted or interrupted downloads, not against a compromised release. The provenance attestation adds a signed record, checked against GitHub's transparency log, that this repository's release workflow built the file. Releases are immutable once published, so their assets cannot be replaced afterwards.
+
+### macOS signing
+
+The Apple Silicon binary carries the ad-hoc signature that the linker applies, which Apple Silicon requires. The Intel binary is unsigned. Neither has a Developer ID signature or Apple notarization. Downloads made with `curl`, as the install script and the commands above do, are not quarantined, so macOS runs the binary without a prompt. An archive downloaded with a browser is quarantined, and Gatekeeper refuses to open the extracted binary. After verifying the checksum, clear the quarantine flag:
+
+```sh
+xattr -d com.apple.quarantine ~/.local/bin/pitlane
+```
+
+Developer ID signing and notarization would remove that step. They require a paid Apple Developer account and signing secrets in the release workflow, so they are deferred until there is demand.
 
 ## Upgrade
 

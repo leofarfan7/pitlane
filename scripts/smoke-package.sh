@@ -3,7 +3,9 @@
 #
 # Usage: scripts/smoke-package.sh <archive> <version>
 #
-# Runs the packaged binary against a temporary state directory only.
+# Runs the packaged binary against a temporary state directory only, and only
+# signals processes that it started.
+# shellcheck disable=SC2016 # the sh -c scripts expand in the inner shell
 set -eu
 
 archive=${1:?usage: scripts/smoke-package.sh <archive> <version>}
@@ -36,12 +38,6 @@ got=$("$bin" --version)
 [ "$got" = "pitlane $version" ] || fail "version: expected 'pitlane $version', got '$got'"
 "$bin" --help >/dev/null || fail "--help failed"
 
-if [ "$(uname -s)" = Linux ] && command -v readelf >/dev/null 2>&1; then
-    if readelf -l "$bin" | grep -q 'Requesting program interpreter'; then
-        fail "Linux binary is dynamically linked"
-    fi
-fi
-
 state=$work/state
 mkdir -m 0700 "$state"
 export PITLANE_STATE_DIR="$state"
@@ -52,9 +48,34 @@ code=$?
 set -e
 [ "$code" -eq 3 ] || fail "run: expected exit 3, got $code"
 
-# shellcheck disable=SC2016 # expanded by the inner shell
 out=$("$bin" -- sh -c 'printf "%s|%s" "$1" "$2"' sh 'a b' '')
 [ "$out" = 'a b|' ] || fail "arguments changed: '$out'"
+
+# Contention: while a run holds the lane, --no-wait exits 75 without starting
+# its command, and a blocking run starts after the holder finishes.
+gate=$work/gate
+"$bin" run --label holder -- sh -c 'touch "$1/held"; while [ ! -e "$1/gate" ]; do sleep 0.05; done' sh "$work" &
+holder=$!
+tries=0
+while [ ! -e "$work/held" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 200 ] || { kill "$holder"; fail "holder never started"; }
+    sleep 0.05
+done
+set +e
+"$bin" run --no-wait -- touch "$work/overlap" 2>"$work/busy.txt"
+code=$?
+set -e
+[ "$code" -eq 75 ] || { kill "$holder"; fail "--no-wait while busy: expected 75, got $code"; }
+[ ! -e "$work/overlap" ] || { kill "$holder"; fail "--no-wait started its command"; }
+"$bin" run --timeout 20s -- sh -c '[ -e "$1" ] && touch "$1.after"' sh "$gate" 2>/dev/null &
+waiter=$!
+sleep 0.3
+[ ! -e "$gate.after" ] || fail "waiter ran while the lane was held"
+touch "$gate"
+wait "$holder" || fail "holder failed"
+wait "$waiter" || fail "waiter did not run after the handoff"
+[ -e "$gate.after" ] || fail "waiter did not run after the handoff"
 
 json=$("$bin" status --json)
 case $json in

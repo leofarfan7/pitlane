@@ -5,7 +5,8 @@
 #
 # <dist-dir> holds the archive for this machine from scripts/package.sh. The
 # test writes its own SHA256SUMS next to a copy of it and never touches the
-# real HOME, PATH entries or an installed pitlane.
+# real HOME, PATH entries or an installed pitlane. Paths contain spaces on
+# purpose.
 set -eu
 
 dist=${1:?usage: scripts/test-install.sh <dist-dir> <version>}
@@ -20,10 +21,12 @@ case $(uname -m) in
     arm64 | aarch64) arch=arm64 ;;
     x86_64 | amd64) arch=amd64 ;;
 esac
-archive=pitlane-$os-$arch.tar.gz
+archive=pitlane-${version#v}-$os-$arch.tar.gz
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+top=$(mktemp -d)
+trap 'rm -rf "$top"' EXIT
+work="$top/with space"
+mkdir "$work"
 fail() {
     echo "test-install: $*" >&2
     exit 1
@@ -37,62 +40,95 @@ sha256() {
     fi
 }
 
-mkdir "$work/release" "$work/home"
-cp "$dist/$archive" "$work/release/"
-(cd "$work/release" && printf '%s  %s\n' "$(sha256 "$archive")" "$archive" >SHA256SUMS)
-
-bin=$work/home/bin
-install_cmd() {
-    HOME=$work/home sh "$installer" --from "$work/release" --version "$version" --dir "$bin" "$@"
+release="$work/release dir"
+mkdir "$release" "$work/home"
+cp "$dist/$archive" "$release/"
+good_sums() {
+    printf '%s  %s\n' "$(sha256 "$release/$archive")" "$archive" >"$release/SHA256SUMS"
 }
+good_sums
+
+bin="$work/home/my bin"
+installer_in() {
+    # installer_in <dir> [options...]
+    target_dir=$1
+    shift
+    HOME="$work/home" sh "$installer" --from "$release" --version "$version" --dir "$target_dir" "$@" \
+        2>"$work/log"
+}
+log() { cat "$work/log"; }
+receipt="$work/home/.local/share/pitlane/install-receipt"
 
 # Fresh install into a directory that does not exist yet.
-install_cmd 2>"$work/log" || fail "fresh install failed: $(cat "$work/log")"
+installer_in "$bin" || fail "fresh install failed: $(log)"
 [ -x "$bin/pitlane" ] || fail "binary not installed"
 [ "$("$bin/pitlane" --version)" = "pitlane ${version#v}" ] || fail "installed version differs"
-grep -q 'is not on PATH' "$work/log" || fail "no PATH guidance: $(cat "$work/log")"
-receipt=$work/home/.local/share/pitlane/install-receipt
+grep -q 'is not on PATH' "$work/log" || fail "no PATH guidance: $(log)"
 grep -qx "path=$bin/pitlane" "$receipt" || fail "receipt missing path"
 
-# Reinstalling over our own install is an upgrade and succeeds.
-install_cmd 2>"$work/log" || fail "reinstall failed: $(cat "$work/log")"
+# Running it again is an idempotent upgrade.
+installer_in "$bin" || fail "reinstall failed: $(log)"
+installed=$(sha256 "$bin/pitlane")
 
-# A changed file is no longer ours: refuse, and leave it alone.
+# A bad digest installs nothing and keeps the previous binary.
+printf '%s  %s\n' 0000000000000000000000000000000000000000000000000000000000000000 "$archive" \
+    >"$release/SHA256SUMS"
+if installer_in "$bin"; then fail "installed despite a checksum mismatch"; fi
+grep -q 'checksum mismatch' "$work/log" || fail "unclear checksum error: $(log)"
+[ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "previous binary changed after a bad digest"
+good_sums
+
+# An interrupted download fails verification the same way.
+cp "$release/$archive" "$work/full.tar.gz"
+head -c 1000 "$work/full.tar.gz" >"$release/$archive"
+if installer_in "$bin"; then fail "installed a truncated archive"; fi
+grep -q 'checksum mismatch' "$work/log" || fail "unclear truncation error: $(log)"
+[ "$(sha256 "$bin/pitlane")" = "$installed" ] || fail "previous binary changed after truncation"
+cp "$work/full.tar.gz" "$release/$archive"
+
+# A missing asset is reported, and nothing changes.
+mv "$release/$archive" "$work/moved.tar.gz"
+if installer_in "$bin"; then fail "succeeded without an archive"; fi
+grep -q 'check the version' "$work/log" || fail "unclear missing-asset error: $(log)"
+mv "$work/moved.tar.gz" "$release/$archive"
+
+# A binary reporting another version installs nothing.
+other="$work/other bin"
+if HOME="$work/home" sh "$installer" --from "$release" --version v9.9.9 --dir "$other" 2>"$work/log"; then
+    fail "installed with a version that has no archive"
+fi
+cp "$release/$archive" "$release/pitlane-9.9.9-$os-$arch.tar.gz"
+printf '%s  %s\n' "$(sha256 "$release/$archive")" "pitlane-9.9.9-$os-$arch.tar.gz" >>"$release/SHA256SUMS"
+if HOME="$work/home" sh "$installer" --from "$release" --version v9.9.9 --dir "$other" 2>"$work/log"; then
+    fail "installed a binary reporting another version"
+fi
+grep -q 'does not contain\|reports' "$work/log" || fail "unclear version error: $(log)"
+[ ! -e "$other/pitlane" ] || fail "binary installed despite a version mismatch"
+good_sums
+
+# A changed file is no longer ours: refuse to replace or remove it.
 printf '#!/bin/sh\necho other\n' >"$bin/pitlane"
-if install_cmd 2>"$work/log"; then fail "replaced a file it did not install"; fi
-grep -q 'was not installed by this installer' "$work/log" || fail "unclear refusal: $(cat "$work/log")"
+if installer_in "$bin"; then fail "replaced a file it did not install"; fi
+grep -q 'was not installed by this installer' "$work/log" || fail "unclear refusal: $(log)"
 [ "$("$bin/pitlane")" = other ] || fail "foreign file was modified"
-if HOME=$work/home sh "$installer" --uninstall --dir "$bin" 2>"$work/log"; then
+if HOME="$work/home" sh "$installer" --uninstall --dir "$bin" 2>"$work/log"; then
     fail "uninstall removed a file it did not install"
 fi
 [ -f "$bin/pitlane" ] || fail "foreign file was removed"
 
-# --force replaces it.
-install_cmd --force 2>"$work/log" || fail "forced install failed: $(cat "$work/log")"
+# A symlink at the destination is refused too.
+linked="$work/linked bin"
+mkdir "$linked"
+ln -s "$bin/pitlane" "$linked/pitlane"
+if installer_in "$linked"; then fail "replaced a symlink"; fi
+[ -L "$linked/pitlane" ] || fail "symlink was replaced"
+
+# --force replaces the foreign file.
+installer_in "$bin" --force || fail "forced install failed: $(log)"
 [ "$("$bin/pitlane" --version)" = "pitlane ${version#v}" ] || fail "forced install has wrong version"
 
-# A checksum mismatch installs nothing.
-other=$work/other-bin
-printf '%s  %s\n' 0000000000000000000000000000000000000000000000000000000000000000 "$archive" \
-    >"$work/release/SHA256SUMS"
-if HOME=$work/home sh "$installer" --from "$work/release" --version "$version" --dir "$other" \
-    2>"$work/log"; then
-    fail "installed despite a checksum mismatch"
-fi
-grep -q 'checksum mismatch' "$work/log" || fail "unclear checksum error: $(cat "$work/log")"
-[ ! -e "$other/pitlane" ] || fail "binary installed despite a checksum mismatch"
-
-# A version that differs from the binary installs nothing.
-(cd "$work/release" && printf '%s  %s\n' "$(sha256 "$archive")" "$archive" >SHA256SUMS)
-if HOME=$work/home sh "$installer" --from "$work/release" --version v9.9.9 --dir "$other" \
-    2>"$work/log"; then
-    fail "installed a binary reporting another version"
-fi
-[ ! -e "$other/pitlane" ] || fail "binary installed despite a version mismatch"
-
 # Uninstall removes our file and the receipt.
-HOME=$work/home sh "$installer" --uninstall --dir "$bin" 2>"$work/log" ||
-    fail "uninstall failed: $(cat "$work/log")"
+HOME="$work/home" sh "$installer" --uninstall --dir "$bin" 2>"$work/log" || fail "uninstall failed: $(log)"
 [ ! -e "$bin/pitlane" ] || fail "uninstall left the binary"
 [ ! -e "$receipt" ] || fail "uninstall left the receipt"
 

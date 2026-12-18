@@ -1,5 +1,6 @@
 #!/bin/sh
-# Package a built release binary as dist/<stem>.tar.gz.
+# Package a built release binary as <out-dir>/<stem>.tar.gz, where the stem is
+# pitlane-<version>-<os>-<arch> and the version comes from Cargo.toml.
 #
 # Usage: scripts/package.sh <rust-target> [out-dir]
 #        scripts/package.sh --stem <rust-target>
@@ -15,12 +16,18 @@ if [ "${1:-}" = --stem ]; then
 fi
 target=${1:?usage: scripts/package.sh <rust-target> [out-dir]}
 out=${2:-dist}
+case $out in
+    /*) ;;
+    *) out=$PWD/$out ;;
+esac
 
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 case $target in
-    aarch64-apple-darwin) stem=pitlane-darwin-arm64 ;;
-    x86_64-apple-darwin) stem=pitlane-darwin-amd64 ;;
-    aarch64-unknown-linux-musl) stem=pitlane-linux-arm64 ;;
-    x86_64-unknown-linux-musl) stem=pitlane-linux-amd64 ;;
+    aarch64-apple-darwin) stem=pitlane-$version-darwin-arm64 ;;
+    x86_64-apple-darwin) stem=pitlane-$version-darwin-amd64 ;;
+    aarch64-unknown-linux-musl) stem=pitlane-$version-linux-arm64 ;;
+    x86_64-unknown-linux-musl) stem=pitlane-$version-linux-amd64 ;;
     *)
         echo "package: unsupported target: $target" >&2
         exit 2

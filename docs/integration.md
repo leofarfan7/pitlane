@@ -56,18 +56,19 @@ The helper passes arguments, exit status and the terminal through unchanged, wit
 
 ## Recipes
 
-These recipes are **not yet validated** against real projects. Each shows the command to wrap and what to watch for. Report problems or confirmed setups in an issue.
+Each recipe shows the command to wrap and what to watch for. The **Checked** column says what has been verified. `make test-recipes` runs the checked ones in disposable projects through the helper above. They are started together from separate directories and must take turns. A cancelled waiter must not run, failures must keep their exit status, nested wrapped commands must not wait for themselves, and `CI=1` and a missing Pitlane must run the command directly. Report problems or confirmed setups in an issue.
 
-| Tool | Wrapped command | Notes |
-| --- | --- | --- |
-| pytest | `pitlane run -- pytest -n auto` | Wrap the controller. pytest-xdist workers are its child processes and run inside its turn. Activate the virtual environment before Pitlane, or call its `pytest` by path |
-| Vitest | `pitlane run -- vitest run` | Keep `vitest` watch mode unwrapped |
-| Jest | `pitlane run -- jest` | Keep `jest --watch` unwrapped |
-| Playwright | `pitlane run -- playwright test` | A `webServer` that Playwright starts is its child and stops with it. Keep `--ui` mode unwrapped |
-| Cargo | `pitlane run -- cargo test --locked` | Cargo's own "waiting for file lock" messages are about the build directory, not Pitlane |
-| Go | `pitlane run -- go test ./...` | `go vet` and single-package runs are usually light enough to leave unwrapped |
-| Make | `pitlane run -- make test` | Wrap the top-level target, not each recipe line. Wrapped commands inside recipes share the turn |
-| Docker | `pitlane run -- docker compose run --rm tests` | The container runs in the Docker daemon. Keep the client in the foreground (no `-d`), so the lane is held while the container runs. If the client is killed abruptly, the container can keep running after the lane is released |
+| Tool | Wrapped command | Checked | Notes |
+| --- | --- | --- | --- |
+| Make | `pitlane run -- make test` | Yes, on macOS | Wrap the top-level target, not each recipe line. Wrapped commands inside recipes share the turn |
+| npm scripts | `"test": "scripts/with-pitlane ..."` | Yes, on macOS | Applies to any package script. pnpm and Yarn scripts work the same way but are not checked |
+| pytest | `pitlane run -- pytest -n auto` | Yes, on macOS, without pytest-xdist | Wrap the controller. pytest-xdist workers are its child processes and run inside its turn, but xdist itself is not checked. Activate the virtual environment before Pitlane, or call its `pytest` by path |
+| Cargo | `pitlane run -- cargo test --locked` | Yes, on macOS | Cargo's own "waiting for file lock" messages are about the build directory, not Pitlane |
+| Vitest | `pitlane run -- vitest run` | No | Keep `vitest` watch mode unwrapped |
+| Jest | `pitlane run -- jest` | No | Keep `jest --watch` unwrapped |
+| Playwright | `pitlane run -- playwright test` | No | A `webServer` that Playwright starts is its child and stops with it. Keep `--ui` mode unwrapped |
+| Go | `pitlane run -- go test ./...` | No | `go vet` and single-package runs are usually light enough to leave unwrapped |
+| Docker | `pitlane run -- docker compose run --rm tests` | No | The container runs in the Docker daemon. Keep the client in the foreground (no `-d`), so the lane is held while the container runs. If the client is killed abruptly, the container can keep running after the lane is released |
 
 Package managers can find tools that are not on `PATH`. Inside package scripts, `scripts/with-pitlane vitest run` works because the script runner adds `node_modules/.bin` to `PATH` first. From a terminal, use `pitlane run -- npx vitest run` or `pitlane run -- pnpm exec vitest run`.
 
@@ -80,6 +81,13 @@ pitlane run --lane database -- ./scripts/reset-test-db.sh
 ```
 
 Use the same lane names in every participating project. If a command on one lane runs commands on another, take lanes in the same order everywhere. See [nesting across lanes](cli.md#nesting-across-lanes).
+
+## Rolling back
+
+The helper makes Pitlane optional, so rollback has two levels:
+
+- **On one machine**, uninstall Pitlane or set `CI=1` for a session. The project's commands keep working and simply stop taking turns.
+- **In the project**, revert the change that added the helper. The entry points go back to calling the tools directly. Nothing else in the project depends on Pitlane, and no lane state lives in the repository.
 
 ## Instructions for agents
 

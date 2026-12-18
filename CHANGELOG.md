@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Documented coordinated migration from the Python runner and tested cutover and rollback across three disposable repositories (#24).
+
 - Require archive execution in CI and recheck release inputs before drafting (#19, #20).
 - Reject ambiguous checksums, malformed versions and symlink destinations even with `--force`. Stage upgrades before replacing an installation (#21).
 - Added a verified Homebrew formula generator and a two-terminal quick start (#22, #23).

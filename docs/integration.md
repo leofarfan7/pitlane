@@ -6,6 +6,8 @@ Pitlane only helps commands that use it. Every project and agent that should tak
 
 ## Inventory first
 
+Already using the Python runner? Follow the [migration checklist](migration.md) before changing any entry point. The optional helper and per-machine rollback below can bypass coordination on a shared machine.
+
 Trace documented commands, direct invocations, Make prerequisites, recursive scripts, npm pre/post hooks and CI jobs. Record worker caps, arguments and which steps run concurrently. For a multi-step build, move the foreground pipeline into one script and wrap that script once. Leave the inner commands plain. Keep existing caps such as `-n 2` and `--maxWorkers=4`.
 
 ## What to wrap
@@ -115,6 +117,8 @@ pitlane run --lane database -- ./scripts/reset-test-db.sh
 Use the same lane names in every participating project. If a command on one lane runs commands on another, take lanes in the same order everywhere. See [nesting across lanes](cli.md#nesting-across-lanes).
 
 ## Rolling back
+
+For a shared installation that must keep serializing work, use [coordinated rollback](migration.md#rollback) instead.
 
 The helper makes Pitlane optional, so rollback has two levels:
 

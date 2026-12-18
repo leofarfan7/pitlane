@@ -4,6 +4,8 @@ Make heavy commands take turns on one Mac or Linux machine. Wrap a test suite in
 
 ## Try it in two terminals
 
+If you use the legacy Python runner, read the [migration checklist](docs/migration.md) before installing or switching any projects. The two runners can start work at the same time.
+
 [Install the preview](#install) first. In a directory called `api`, start a short stand-in for a build.
 
 ```sh

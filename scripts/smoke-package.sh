@@ -20,6 +20,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 stem=$(basename "$archive" .tar.gz)
+umask 022
 tar -xzf "$archive" -C "$work"
 
 entries=$(tar -tzf "$archive" | sed 's,/*$,,' | sort -u)
@@ -32,7 +33,10 @@ done
 
 bin=$work/$stem/pitlane
 if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then fail "missing executable $stem/pitlane"; fi
-[ -f "$work/$stem/README.md" ] || fail "missing README.md"
+for doc in README.md CHANGELOG.md LICENSE; do
+    [ -s "$work/$stem/$doc" ] || fail "missing $doc"
+done
+[ -n "$(find "$bin" -type f -perm 0755)" ] || fail "expected executable mode 0755"
 
 got=$("$bin" --version)
 [ "$got" = "pitlane $version" ] || fail "version: expected 'pitlane $version', got '$got'"
@@ -54,7 +58,15 @@ out=$("$bin" -- sh -c 'printf "%s|%s" "$1" "$2"' sh 'a b' '')
 # Contention: while a run holds the lane, --no-wait exits 75 without starting
 # its command, and a blocking run starts after the holder finishes.
 gate=$work/gate
-"$bin" run --label holder -- sh -c 'touch "$1/held"; while [ ! -e "$1/gate" ]; do sleep 0.05; done' sh "$work" &
+"$bin" run --label holder -- sh -c '
+    touch "$1/held"
+    n=0
+    while [ ! -e "$1/gate" ]; do
+        n=$((n + 1))
+        [ "$n" -lt 600 ] || exit 1
+        sleep 0.05
+    done
+' sh "$work" &
 holder=$!
 tries=0
 while [ ! -e "$work/held" ]; do
@@ -70,7 +82,12 @@ set -e
 [ ! -e "$work/overlap" ] || { kill "$holder"; fail "--no-wait started its command"; }
 "$bin" run --timeout 20s -- sh -c '[ -e "$1" ] && touch "$1.after"' sh "$gate" 2>/dev/null &
 waiter=$!
-sleep 0.3
+tries=0
+until "$bin" status --json | grep -q '"position":1'; do
+    tries=$((tries + 1))
+    [ "$tries" -le 200 ] || fail "waiter did not register"
+    sleep 0.05
+done
 [ ! -e "$gate.after" ] || fail "waiter ran while the lane was held"
 touch "$gate"
 wait "$holder" || fail "holder failed"

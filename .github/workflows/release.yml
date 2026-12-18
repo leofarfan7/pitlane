@@ -34,6 +34,10 @@ concurrency:
 
 env:
   RELEASE_TOOLCHAIN: '1.94.0'
+  VERSION: ${{ inputs.version }}
+  SHA: ${{ inputs.sha }}
+  PUBLISH: ${{ inputs.publish }}
+  NOTES_SHA256: ${{ inputs.notes_sha256 }}
 
 jobs:
   validate:
@@ -43,60 +47,14 @@ jobs:
       contents: read
       checks: read
     steps:
-      - name: Check inputs
-        env:
-          REF: ${{ github.ref }}
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ inputs.sha }}
-          PUBLISH: ${{ inputs.publish }}
-        run: |
-          test "$REF" = refs/heads/main || { echo "::error::run this workflow from main"; exit 1; }
-          echo "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::sha must be a full commit SHA"; exit 1; }
-          echo "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' ||
-            { echo "::error::version must be SemVer without a leading v"; exit 1; }
-          if [ "$PUBLISH" = true ]; then
-            case $VERSION in
-              *-dev*) echo "::error::development versions cannot be published"; exit 1 ;;
-            esac
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: Check the commit, version and CI
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ inputs.sha }}
-          PUBLISH: ${{ inputs.publish }}
-          NOTES_SHA256: ${{ inputs.notes_sha256 }}
         run: |
-          main=$(git ls-remote "https://github.com/$REPO" refs/heads/main | cut -f 1)
-          test "$main" = "$SHA" || { echo "::error::$SHA is not the current main ($main)"; exit 1; }
-          manifest=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          test "$manifest" = "$VERSION" ||
-            { echo "::error::Cargo.toml has version $manifest, not $VERSION"; exit 1; }
-          passed=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=ci-required" \
-            --jq '[.check_runs[] | select(.conclusion == "success")] | length')
-          test "$passed" -gt 0 || { echo "::error::ci-required has not passed on $SHA"; exit 1; }
-          tag=$(git ls-remote --tags "https://github.com/$REPO" "refs/tags/v$VERSION")
-          if [ "$PUBLISH" = true ]; then
-            test -z "$tag" || { echo "::error::tag v$VERSION already exists"; exit 1; }
-            if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-              echo "::error::a release named v$VERSION already exists"; exit 1
-            fi
-            test -f LICENSE || ls LICENSE-* >/dev/null 2>&1 ||
-              { echo "::error::add a license before publishing a release"; exit 1; }
-            scripts/release-notes.sh "$VERSION" >notes.md
-            digest=$(sha256sum notes.md | cut -d ' ' -f 1)
-            test "$digest" = "$NOTES_SHA256" ||
-              { echo "::error::release notes digest $digest does not match the approved notes_sha256"; exit 1; }
-          else
-            test -z "$tag" || echo "::warning::tag v$VERSION already exists"
-            scripts/release-notes.sh "$VERSION" >notes.md 2>/dev/null ||
-              scripts/release-notes.sh Unreleased >notes.md
-          fi
+          bash scripts/validate-release.sh
           {
             echo "Release notes, SHA-256 \`$(sha256sum notes.md | cut -d ' ' -f 1)\`:"
             echo
@@ -188,6 +146,7 @@ jobs:
             echo "SHA256SUMS:"
             cat release/SHA256SUMS
           } >release/MANIFEST.txt
+          python3 scripts/formula.py release "$VERSION" "$SHA" --local >/dev/null
           cat release/MANIFEST.txt >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -203,9 +162,13 @@ jobs:
     environment: release
     permissions:
       contents: write
+      checks: read
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: release-candidate
@@ -213,30 +176,26 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: notes
-          path: .
+          path: approved
       - name: Recheck the candidate
         env:
-          REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          (cd release && sha256sum -c SHA256SUMS)
-          main=$(git ls-remote "https://github.com/$REPO" refs/heads/main | cut -f 1)
-          test "$main" = "$SHA" || { echo "::error::main moved to $main during the run"; exit 1; }
-          tag=$(git ls-remote --tags "https://github.com/$REPO" "refs/tags/v$VERSION")
-          test -z "$tag" || { echo "::error::tag v$VERSION appeared during the run"; exit 1; }
+          bash scripts/validate-release.sh
+          cmp approved/notes.md notes.md
+          python3 scripts/formula.py release "$VERSION" "$SHA" --local >/dev/null
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
-            release/pitlane-*.tar.gz
-            release/install.sh
+            release/*
       - name: Verify provenance
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          for file in release/pitlane-*.tar.gz release/install.sh; do
+          for file in release/*; do
             gh attestation verify "$file" --repo "$REPO" \
+              --source-ref refs/heads/main --source-digest "$SHA" \
               --signer-workflow "$REPO/.github/workflows/release.yml"
           done
       - name: Create the draft release
@@ -246,6 +205,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           SHA: ${{ inputs.sha }}
         run: |
+          bash scripts/validate-release.sh
           prerelease=
           case $VERSION in *-*) prerelease=--prerelease ;; esac
           gh release create "v$VERSION" --repo "$REPO" --draft $prerelease \

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require archive execution in CI and recheck release inputs before drafting (#19, #20).
+- Reject ambiguous checksums, malformed versions and symlink destinations even with `--force`. Stage upgrades before replacing an installation (#21).
+- Added a verified Homebrew formula generator and a two-terminal quick start (#22, #23).
+
 - Added weekly Rust advisory checks and documented main protection (#15).
 - Adopted the MIT license and documented package identity and executable conflicts (#16).
 - Updated contributor instructions and documented queue architecture (#17).

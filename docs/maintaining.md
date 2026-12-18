@@ -67,11 +67,35 @@ gh workflow run release.yml --ref main -f version=0.1.0 -f sha=<full main SHA> \
 
 Before publishing the draft, compare its assets with `SHA256SUMS` and the notes with the approved text, and confirm the target commit. After publishing, download each asset from the release page, verify checksums and provenance as in [installing](install.md), and run the install script on a clean macOS and Linux machine.
 
-If a run fails before the draft exists, fix the cause through a PR and dispatch again with the new main SHA. If it fails after creating the draft, delete the draft, which has no tag yet, and dispatch again. Never edit a draft's assets by hand. A published release is immutable: ship a fix as a new patch version through the same process.
+If interrupted, inspect the draft, assets and tag before retrying. Resume review of a complete matching draft. Only with maintainer approval, remove an incomplete unpublished draft after confirming no tag exists. Revalidate the exact candidate before retrying. Never overwrite assets or move tags. If a tag exists, investigate and choose a new patch version for a correction.
 
-Releases are not code-signed for macOS beyond the linker's ad-hoc signature. See [macOS signing](install.md#macos-signing) for the user-facing impact. Revisit Developer ID signing and notarization when there is demand.
+### Distribution checks
 
-Before the first publication, create the `release` environment limited to the main branch, add yourself as a required reviewer if you want a confirmation step, enable immutable releases and protect `v*` tags. Update `RELEASE_TOOLCHAIN` and the CI `package` toolchain together through a reviewed PR.
+The [main rehearsal](https://github.com/leofarfan7/pitlane/actions/runs/50199352756) built 0.1.0-dev at f898ff1 without publishing. On 2026-12-18 we verified immutable releases and a `release` environment allowing only the main branch. [Creation](https://github.com/leofarfan7/pitlane/rules/29864938) of `v*` tags is reserved for repository administrators. [Updates and deletion](https://github.com/leofarfan7/pitlane/rules/29864936) have no bypass. Recheck these settings before dispatch. Both modes require an unused tag. The publishing job verifies attestations for every asset including the manifest and checksums against the workflow, main ref and source SHA. After publication check the tag resolves to the approved SHA and the release API reports `immutable: true`.
+
+Run `RUSTUP_TOOLCHAIN=1.94.0 scripts/build-dist.sh aarch64-apple-darwin dist` with that toolchain and target installed. Substitute any target in the release matrix. CI requires execution. A local cross-build marked `execution=none` is insufficient. Archives contain one versioned directory with `pitlane` (0755), README.md, CHANGELOG.md and LICENSE (0644). See [platforms and signing](install.md#availability). Keep CI and release toolchain pins aligned.
+
+### Homebrew tap
+
+The maintainer confirmed `leofarfan7/tap/pitlane` for a future separate repository. Never distribute rehearsal URLs. Download the candidate into an empty directory and compare its manifest to the workflow summary. For a published release, also verify each asset's provenance and source SHA first.
+
+```sh
+python3 scripts/formula.py candidate "$version" "$sha" --local >pitlane.rb
+```
+
+Use a disposable Homebrew prefix with a new HOME and a local tap checkout under `Library/Taps/leofarfan7/homebrew-tap`. Put the generated file in that checkout as `Formula/pitlane.rb`. Check `brew --prefix` before proceeding. Keep the temporary prefix first on PATH and set PITLANE_STATE_DIR to a private temporary directory.
+
+```sh
+name=leofarfan7/tap/pitlane
+brew audit "$name"
+brew install "$name"
+brew test "$name"
+```
+
+The test checks version, doctor and a wrapped command. Install the next candidate formula or add a temporary formula revision for an upgrade rehearsal. Run `brew upgrade "$name"`, repeat the test and run `brew uninstall "$name"`. Check PATH for [other executables](install.md#package-identity).
+
+Only after publication, regenerate without `--local` from the downloaded stable release. Review all four HTTPS URLs and hashes against verified assets. Repeat the checks in a fresh prefix before submitting a separate tap PR. If a tap update fails, retain or revert to the previous working formula and retry against the same immutable assets. Use verified direct installation in the interim.
+
 
 ### Maintainer references
 

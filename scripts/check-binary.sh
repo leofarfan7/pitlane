@@ -44,6 +44,8 @@ case $target in
         if printf '%s\n' "$programs" | grep -q 'Requesting program interpreter'; then
             fail "$bin is dynamically linked"
         fi
+        dynamic=$(readelf -d "$bin")
+        case $dynamic in *"(NEEDED)"*) fail "$bin needs shared libraries" ;; esac
         echo "check-binary: $target is $machine and statically linked"
         ;;
     *) fail "unsupported target: $target" ;;

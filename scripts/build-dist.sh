@@ -28,16 +28,23 @@ esac
 runner=
 if [ "$want" = "$have" ]; then
     runnable=yes
+    execution=native
 elif [ "$(uname -s)" = Darwin ] && [ "$want" = x86_64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
     runnable=yes
     runner="arch -x86_64"
+    execution=rosetta
 else
     runnable=no
+    execution=none
 fi
 
 if [ "$runnable" = yes ]; then
     cargo test --locked --target "$target"
 else
+    if [ "${CI:-}" = true ]; then
+        echo "::error::this runner cannot smoke-test $target" >&2
+        exit 1
+    fi
     echo "::notice::$target is built and packaged only; this runner cannot execute it"
 fi
 
@@ -49,4 +56,4 @@ if [ "$runnable" = yes ]; then
     $runner sh scripts/smoke-package.sh "$out/$stem.tar.gz" "$version"
     $runner sh scripts/test-install.sh "$out" "v$version"
 fi
-echo "build-dist: $stem tested=$runnable"
+echo "build-dist: $stem tested=$runnable execution=$execution"

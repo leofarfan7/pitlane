@@ -32,7 +32,9 @@ The script downloads the archive for your OS and architecture from GitHub Releas
 Each release includes the script as an asset, covered by `SHA256SUMS` and the provenance attestation. Read it before running it:
 
 ```sh
-curl -fsSLO https://github.com/leofarfan7/pitlane/releases/latest/download/install.sh
+curl -q --proto '=https' -fsSLO https://github.com/leofarfan7/pitlane/releases/latest/download/install.sh
+gh attestation verify install.sh --repo leofarfan7/pitlane \
+  --signer-workflow leofarfan7/pitlane/.github/workflows/release.yml
 less install.sh
 sh install.sh
 ```
@@ -43,7 +45,7 @@ Options:
 | --- | --- |
 | `--version v0.1.0` | Install that release instead of the latest |
 | `--dir <dir>` | Install into that directory instead of `~/.local/bin` |
-| `--force` | Replace a `pitlane` that the script did not install |
+| `--force` | Explicitly override the receipt check for a regular file. Symlinks are always refused |
 | `--uninstall` | Remove the `pitlane` that the script installed |
 
 `PITLANE_VERSION` and `PITLANE_INSTALL_DIR` set the same defaults as `--version` and `--dir`.
@@ -54,20 +56,31 @@ If the install directory is not on `PATH`, the script prints the line to add to 
 
 ## Manual install
 
-Download the archive for your platform and `SHA256SUMS` from the release page, then verify and install:
+After publication, start in an empty temporary directory. Pick your platform from the table. This example installs into a new version-specific directory and stops on an existing destination. Check provenance before extraction.
 
 ```sh
-version=0.1.0
-stem=pitlane-$version-darwin-arm64
-base=https://github.com/leofarfan7/pitlane/releases/download/v$version
-curl -fsSLO "$base/$stem.tar.gz"
-curl -fsSLO "$base/SHA256SUMS"
-grep " $stem.tar.gz\$" SHA256SUMS | shasum -a 256 -c -   # sha256sum -c - on Linux
-tar -xzf "$stem.tar.gz"
-mkdir -p ~/.local/bin
-cp "$stem/pitlane" ~/.local/bin/pitlane
-pitlane --version
+(
+  set -eu
+  version=0.1.0
+  stem=pitlane-$version-darwin-arm64
+  base=https://github.com/leofarfan7/pitlane/releases/download/v$version
+  curl -q --proto '=https' -fsSLO "$base/$stem.tar.gz"
+  curl -q --proto '=https' -fsSLO "$base/SHA256SUMS"
+  awk -v file="$stem.tar.gz" '$2 == file { print; n++ } END { exit n != 1 }' SHA256SUMS >selected
+  shasum -a 256 -c selected
+  gh attestation verify "$stem.tar.gz" --repo leofarfan7/pitlane \
+    --signer-workflow leofarfan7/pitlane/.github/workflows/release.yml
+  mkdir -p "$HOME/.local/opt"
+  dest="$HOME/.local/opt/$stem"
+  mkdir "$dest"
+  tar -xOzf "$stem.tar.gz" "$stem/pitlane" >"$dest/pitlane"
+  chmod 0755 "$dest/pitlane"
+  "$dest/pitlane" --version
+)
 ```
+
+Use `sha256sum -c selected` if shasum is unavailable. Put the new directory first on PATH in participating shells, then check `type -a pitlane` and `pitlane doctor`.
+
 
 ### Verify provenance
 
@@ -86,19 +99,15 @@ The checksum proves that the archive matches `SHA256SUMS` from the same release.
 
 ### macOS signing
 
-The Apple Silicon binary carries the ad-hoc signature that the linker applies, which Apple Silicon requires. The Intel binary is unsigned. Neither has a Developer ID signature or Apple notarization. Downloads made with `curl`, as the install script and the commands above do, are not quarantined, so macOS runs the binary without a prompt. An archive downloaded with a browser is quarantined, and Gatekeeper refuses to open the extracted binary. After verifying the checksum, clear the quarantine flag:
+The linker applies an ad-hoc signature on Apple Silicon. The Intel build is unsigned. Neither build has Developer ID signing or notarization. The GitHub CLI download of a rehearsal archive ran on Apple Silicon. Browser downloads may carry quarantine metadata and trigger Gatekeeper. If macOS blocks execution, keep its protections enabled and build from source or consult your administrator.
 
-```sh
-xattr -d com.apple.quarantine ~/.local/bin/pitlane
-```
 
 Developer ID signing and notarization would remove that step. They require a paid Apple Developer account and signing secrets in the release workflow, so they are deferred until there is demand.
 
 ## Upgrade
 
-Run the install script again, with `--version` to pick a release. It replaces only a binary that it installed itself. After a manual install, replace the file the same way you installed it.
+Wait for active work and queued commands to finish before changing versions. Check the [changelog](../CHANGELOG.md) for compatibility. Re-run the installer with the new tag, or pin the previous verified tag to roll back. After manual installation, switch PATH between version-specific directories. For migration from a different queue, drain it first and update all participating wrappers together. Separate tools or incompatible versions can overlap.
 
-Upgrading while commands run is safe. A running `pitlane run` keeps using the binary it started with, and old and new versions coordinate through the same lock files. Check the [changelog](../CHANGELOG.md) for compatibility notes, and avoid mixing versions across a change that the changelog marks as incompatible.
 
 ## Uninstall
 
@@ -106,7 +115,7 @@ Upgrading while commands run is safe. A running `pitlane run` keeps using the bi
 sh install.sh --uninstall
 ```
 
-This removes the binary that the script installed and its receipt. It leaves lane state in `~/.local/state/pitlane` in place. Remove that directory yourself once no `pitlane run` is active. It holds only lock files and short status records.
+Use the same `--dir` as at installation. This removes the managed binary and receipt. For a manual installation, remove only the version-specific executable and its PATH entry. Leave lane state and locks in place.
 
 ## Build from source
 
@@ -120,4 +129,4 @@ Cargo installs into `~/.cargo/bin`. Add `--tag v0.1.0` to build a release once o
 
 ## Homebrew
 
-A Homebrew tap is planned after the first release.
+The maintainer confirmed the planned name `leofarfan7/tap/pitlane`. The [tap update](maintaining.md#homebrew-tap) needs separate review after publication. No public formula is available.

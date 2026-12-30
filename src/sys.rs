@@ -8,7 +8,7 @@
 
 use std::ffi::c_int;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 
 pub const SIGHUP: c_int = 1;
 pub const SIGINT: c_int = 2;
@@ -27,6 +27,8 @@ const FD_CLOEXEC: c_int = 1;
 unsafe extern "C" {
     fn getuid() -> u32;
     fn getpid() -> i32;
+    fn getpgrp() -> i32;
+    fn tcgetpgrp(fd: c_int) -> i32;
     fn kill(pid: i32, sig: c_int) -> c_int;
     fn signal(signum: c_int, handler: usize) -> usize;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
@@ -49,6 +51,13 @@ pub fn send(pid: i32, sig: c_int) {
 pub fn is_open(fd: RawFd) -> bool {
     // SAFETY: F_GETFD only inspects the descriptor table; no memory is passed.
     unsafe { fcntl(fd, F_GETFD) != -1 }
+}
+
+/// Reports whether this process is in the foreground job of terminal `fd`.
+/// False if `fd` is not its controlling terminal.
+pub fn in_foreground(fd: BorrowedFd) -> bool {
+    // SAFETY: both calls only query process groups; no memory is passed.
+    unsafe { tcgetpgrp(fd.as_raw_fd()) == getpgrp() }
 }
 
 /// Clears close-on-exec on `fd` so that commands started afterwards inherit it.

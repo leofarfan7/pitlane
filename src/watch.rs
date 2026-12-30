@@ -3,7 +3,7 @@ mod input;
 mod layout;
 use input::{Action, Decoder};
 
-use crate::{COORDINATION_ERROR, emit, lane, record, status, sys};
+use crate::{COORDINATION_ERROR, emit, lane, record, status, sys, title};
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -55,6 +55,7 @@ fn run(name: &str, interval: Duration) -> io::Result<()> {
     let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut dirty = true;
     let mut refresh = false;
+    let mut titled = String::new();
     while SIGNAL.load(Ordering::Relaxed) == 0 {
         if refresh || refreshed.elapsed() >= interval {
             refresh = false;
@@ -73,6 +74,11 @@ fn run(name: &str, interval: Duration) -> io::Result<()> {
             let rows = view.rows(&snapshot, now, &mut state);
             if screen.draw(size, rows).is_err() {
                 break;
+            }
+            let text = title::watching(&snapshot, now);
+            if text != titled && title::enabled(&io::stdout()) {
+                let _ = emit(&title::sequence(&text));
+                titled = text;
             }
             dirty = false;
         }

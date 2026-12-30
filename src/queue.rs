@@ -127,14 +127,29 @@ pub fn waiters(state_dir: &Path, lane: &str) -> io::Result<Vec<Record>> {
         .collect())
 }
 
+/// The place in line of the live waiter with ticket `seq`, 1 being next.
+/// For display only. It counts the tickets ahead without taking any lock, so
+/// refreshing it never disturbs the queue. An abandoned ticket counts until
+/// the waiter behind it deletes it, which happens as soon as that one wakes.
+pub fn position(state_dir: &Path, lane: &str, seq: u64) -> io::Result<usize> {
+    let mut position = 1;
+    for entry in fs::read_dir(state_dir.join(format!("{lane}.queue")))? {
+        if parse_ticket_name(&entry?.file_name()).is_some_and(|other| other < seq) {
+            position += 1;
+        }
+    }
+    Ok(position)
+}
+
 /// Queues behind the current waiters and returns once `lane_lock` is locked.
-/// `announce` runs once, after registration and before the first wait.
+/// `announce` runs once with the ticket's sequence number, after registration
+/// and before the first wait.
 pub fn wait(
     state_dir: &Path,
     lane: &str,
     lane_lock: &File,
     record: &Record,
-    announce: impl FnOnce(),
+    announce: impl FnOnce(u64),
 ) -> io::Result<()> {
     let queue = Queue::lock(state_dir, lane)?;
     let (mut live, highest) = queue.read(true)?;
@@ -149,7 +164,7 @@ pub fn wait(
         let ahead = live.into_iter().rfind(|entry| entry.seq < seq);
         drop(queue.take());
         if let Some(announce) = announce.take() {
-            announce();
+            announce(seq);
         }
         match ahead {
             // Returns when the waiter ahead takes the lane or exits. Its lock

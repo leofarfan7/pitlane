@@ -6,6 +6,7 @@ mod status;
 mod supervise;
 mod sys;
 mod title;
+mod watch;
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -42,7 +43,7 @@ Durations are a whole number with an optional unit: ms, s (default), m, h.
 
 Commands:
   status   Show the lane's owner and its waiters in order
-  watch    Refresh the status view until interrupted
+  watch    Open the live lane dashboard (Ctrl-C to quit)
   doctor   Check PATH, the state directory and lanes without changing them
 
 Exit status: the command's own status, or 2 for usage errors, 70 when the
@@ -405,27 +406,17 @@ fn show_status(lane: &str, json: bool) -> ExitCode {
 }
 
 fn watch(lane: &str, interval: Duration) -> ExitCode {
-    // On a terminal the view is redrawn in place. Redirected output gets
-    // plain snapshots separated by blank lines.
-    let terminal = io::stdout().is_terminal();
+    if io::stdout().is_terminal() && std::env::var("TERM").as_deref() != Ok("dumb") {
+        return watch::dashboard(lane, interval);
+    }
     let mut first = true;
     loop {
         let snapshot = match snapshot(lane) {
             Ok(snapshot) => snapshot,
             Err(code) => return code,
         };
-        let now = record::now();
-        let view = status::text(&snapshot, now);
-        let title = if title::enabled(&io::stdout()) {
-            title::sequence(&title::watching(&snapshot, now))
-        } else {
-            String::new()
-        };
-        let frame = match (terminal, first) {
-            (true, _) => format!("{title}\x1b[H\x1b[2J{view}"),
-            (false, true) => view,
-            (false, false) => format!("\n{view}"),
-        };
+        let view = status::text(&snapshot, record::now());
+        let frame = if first { view } else { format!("\n{view}") };
         if emit(&frame).is_err() {
             return ExitCode::SUCCESS;
         }

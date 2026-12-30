@@ -8,3 +8,7 @@ repository = "https://github.com/leofarfan7/pitlane"
 license = "MIT"
 include = ["/src/**/*.rs", "/tests/*.rs", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 publish = false
+
+[dependencies]
+libc = "0.2"
+unicode-width = "0.2"

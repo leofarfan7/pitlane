@@ -1,6 +1,6 @@
 //! The few libc calls std does not expose.
 //!
-//! Declared directly instead of adding the `libc` crate. Every type and
+//! These process and descriptor calls are declared directly. Every type and
 //! constant used here has the same value on macOS and Linux (glibc and musl).
 //! `signal()` is used rather than `sigaction()` because its struct layout
 //! differs per platform; on all supported targets `signal()` installs a

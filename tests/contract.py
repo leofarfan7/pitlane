@@ -6,11 +6,12 @@ import os
 import pty
 import select
 import signal
+import termios
+import struct
 import time
 from pathlib import Path
 import subprocess as sp
 import tempfile
-import termios
 import unittest
 
 CLI = str(Path(__file__).resolve().parents[1] / "target/release/pitlane")
@@ -57,6 +58,82 @@ class Contract(unittest.TestCase):
         result = sp.CompletedProcess(args, proc.returncode, out, err)
         self.assertEqual(result.returncode, code, result.stderr)
         return result
+
+    def test_watch_screen(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        stream = os.fdopen(master, "rb", closefd=False)
+        def settings():
+            attrs = termios.tcgetattr(slave)
+            # macOS sets PENDIN when returning to canonical input.
+            attrs[3] &= ~getattr(termios, "PENDIN", 0)
+            return attrs
+
+        original = settings()
+        for sig in (None, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig):
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 65, 0, 0))
+                with sp.Popen([CLI, "watch", "--interval=30s"], env=dict(
+                        self.env, TERM="xterm-256color", NO_COLOR="1", PITLANE_MOUSE="1"),
+                        stdin=slave, stdout=slave, stderr=slave) as proc:
+                    try:
+                        frame = read_until(stream, b"Pitlane")
+                        self.assertIn(b"\x1b[?1049h", frame)
+                        self.assertNotIn(b"\n", frame)
+                        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 5, 28, 0, 0))
+                        resized = read_until(stream, b"Pitlane")
+                        self.assertNotIn(b"\n", resized)
+                        if sig:
+                            proc.send_signal(sig)
+                        else:
+                            os.write(master, b"q")
+                        self.assertEqual(proc.wait(timeout=3), -sig if sig else 0)
+                        restored = read_until(stream, b"\x1b[?1049l")
+                        self.assertIn(b"\x1b[?25h", restored)
+                        self.assertIn(b"\x1b[?1000l", restored)
+                        self.assertIn(b"\x1b[?1006l", restored)
+                        self.assertEqual(settings(), original)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    def test_watch_queue(self):
+        for i, label in enumerate(["build", "first", "second"]):
+            self.start(self.root, "run", "--label", label, "--", "sleep", "20")
+            self.until(lambda: self.snapshot()["running"] and
+                       len(self.snapshot()["waiting"]) == i)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        stream = os.fdopen(master, "rb", closefd=False)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 5, 50, 0, 0))
+        with sp.Popen([CLI, "watch", "--interval=50ms"], stdin=slave, stdout=slave,
+                      stderr=slave, env=dict(self.env, TERM="xterm", PITLANE_MOUSE="1")) as proc:
+            try:
+                frame = read_until(stream, b"quit")
+                self.assertIn(b"build", frame)
+                self.assertIn(b"first", frame)
+                self.assertNotIn(b"second", frame)
+                self.assertIn(b"\x1b[?1006h", frame)
+                os.write(master, b"\x1b[B")
+                delta = read_until(stream, b"second")
+                os.write(master, b"k")
+                delta += read_until(stream, b"first")
+                self.assertNotIn(b"\x1b[2J", delta)
+                self.assertNotIn(b"\n", frame + delta)
+                os.write(master, b"\x1b[<65;6;4M")
+                read_until(stream, b"second")
+                os.write(master, b"\x1b[<0;6;4M\x1b[<0;6;4m")
+                detail = read_until(stream, b"PID")
+                self.assertIn(b"second", detail)
+                os.write(master, b"\r")
+                read_until(stream, b"build")
+                os.write(master, b"\x1b[<0;4;5M")
+                self.assertEqual(proc.wait(timeout=3), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
 
     def test_launchers(self):
         self.cli("run", "--", "sh", "-c", '"$CLI" run --no-wait -- true')
@@ -266,10 +343,11 @@ while not pathlib.Path("release").exists():
         self.hold("web", "tests")
         self.until(lambda: self.snapshot()["waiting"])
         read_until(idle, " +1\x07".encode())
-        for env in ({"PITLANE_NO_TITLE": "1"}, {"TERM": "dumb"}):
+        # The dashboard draws its footer last. Without it, snapshots are plain.
+        for env, end in (({"PITLANE_NO_TITLE": "1"}, b"UTC"), ({"TERM": "dumb"}, b"WAITING")):
             with self.subTest(env):
-                _, quiet = self.terminal(CLI, "watch", "--interval", "50ms", **env)
-                frames = read_until(quiet, b"WAITING") + read_until(quiet, b"WAITING")
+                _, quiet = self.terminal(CLI, "watch", "--interval", "1s", **env)
+                frames = read_until(quiet, end) + read_until(quiet, b"00:0")
                 self.assertNotIn(b"\x1b]0;", frames)
 
     def test_run_title(self):

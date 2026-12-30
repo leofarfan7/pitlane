@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redesigned `pitlane watch` as a dashboard that restores the shell on exit. Click a job or press Enter to inspect it. Use the wheel or arrow keys to browse, `r` to refresh and `q` to quit. Redirected output stays plain.
+
 ## 0.1.0
 
 Pitlane's first Rust release lets builds and tests take turns across projects on one Mac or Linux machine. Wrap a foreground command with `pitlane run --`, inspect the queue with `pitlane status` or `pitlane watch`, and check your setup with `pitlane doctor`.

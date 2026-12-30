@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `pitlane watch`, and `pitlane run` while it waits, show the lane in the terminal title. Set `PITLANE_NO_TITLE=1` to turn this off.
+
 ## 0.1.0
 
 Pitlane's first Rust release lets builds and tests take turns across projects on one Mac or Linux machine. Wrap a foreground command with `pitlane run --`, inspect the queue with `pitlane status` or `pitlane watch`, and check your setup with `pitlane doctor`.

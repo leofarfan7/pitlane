@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 import subprocess as sp
 import tempfile
+import termios
 import unittest
 
 CLI = str(Path(__file__).resolve().parents[1] / "target/release/pitlane")
@@ -29,6 +30,10 @@ def read_until(stream, marker):
     return data
 
 
+def title(text):
+    return f"\x1b]0;▞▞ {text}\x07".encode()
+
+
 class Contract(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="pitlane contract ")
@@ -37,7 +42,7 @@ class Contract(unittest.TestCase):
         self.state = self.root / "state"
         self.env = dict(os.environ, PITLANE_STATE_DIR=str(self.state),
                         SECRET="synthetic-secret", CLI=CLI)
-        for key in ("PITLANE_LANE_FD", "PITLANE_HELD_LANES"):
+        for key in ("PITLANE_LANE_FD", "PITLANE_HELD_LANES", "PITLANE_NO_TITLE"):
             self.env.pop(key, None)
 
     def cli(self, *args, code=0, **kwargs):
@@ -204,6 +209,110 @@ while not pathlib.Path("release").exists():
         sp.run([CLI, "run", "--", "sh", "-c", "test -t 0 && test -t 1 && test -t 2"],
                env=self.env, cwd=self.root, stdin=slave, stdout=slave, stderr=slave,
                timeout=5, check=True)
+
+    def terminal(self, *command, cwd=None, **env):
+        """Start a command as the foreground job of its own terminal."""
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, slave)
+        stream = os.fdopen(master, "rb", buffering=0)
+        self.addCleanup(stream.close)
+        proc = sp.Popen(command, cwd=cwd or self.root,
+                        env={**self.env, "TERM": "xterm-256color", **env},
+                        stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        self.addCleanup(self.finish, proc, stream)
+        self.addCleanup(proc.kill)
+        return proc, stream
+
+    def hold(self, name, label):
+        """Hold the lane, or queue for it, from a directory called name."""
+        cwd = self.root / name
+        cwd.mkdir()
+        return self.start(cwd, "run", "--label", label, "--", "sleep", "30")
+
+    def stop(self, proc):
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+    def drain(self, stream):
+        data = b""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and select.select([stream], [], [], 0.1)[0]:
+            chunk = os.read(stream.fileno(), 4096)
+            if not chunk:  # macOS revokes the terminal when its leader exits.
+                break
+            data += chunk
+        return data
+
+    def finish(self, proc, stream):
+        """Wait for exit while reading, because macOS holds an exiting terminal
+        leader until its output is read. Returns that output."""
+        data = b""
+        deadline = time.monotonic() + 5
+        while proc.poll() is None:
+            self.assertLess(time.monotonic(), deadline, "terminal command still running")
+            if select.select([stream], [], [], 0.01)[0]:
+                data += os.read(stream.fileno(), 4096)
+        return data + self.drain(stream)
+
+    def test_watch_title(self):
+        _, idle = self.terminal(CLI, "watch")
+        read_until(idle, title("Pitlane"))
+        _, cpu = self.terminal(CLI, "watch", "--lane", "cpu")
+        read_until(cpu, title("Pitlane · cpu"))
+        self.hold("a-very-long-project-name", "build")
+        self.until(lambda: self.snapshot()["running"])
+        read_until(idle, "\x1b]0;▞▞ A-very-long-pro… › Build 00:0".encode())
+        self.hold("web", "tests")
+        self.until(lambda: self.snapshot()["waiting"])
+        read_until(idle, " +1\x07".encode())
+        for env in ({"PITLANE_NO_TITLE": "1"}, {"TERM": "dumb"}):
+            with self.subTest(env):
+                _, quiet = self.terminal(CLI, "watch", "--interval", "50ms", **env)
+                frames = read_until(quiet, b"WAITING") + read_until(quiet, b"WAITING")
+                self.assertNotIn(b"\x1b]0;", frames)
+
+    def test_run_title(self):
+        proc, free = self.terminal(CLI, "run", "--", "true")
+        self.assertEqual(self.finish(proc, free), b"")
+        self.assertEqual(proc.returncode, 0)
+
+        owner = self.hold("api", "build")
+        self.until(lambda: self.snapshot()["running"])
+        ahead = self.hold("lib", "lint")
+        self.until(lambda: len(self.snapshot()["waiting"]) == 1)
+        web = self.root / "web"
+        web.mkdir()
+        # The command sets its own title and outlives several refreshes.
+        proc, stream = self.terminal(
+            CLI, "run", "--label", "te\x1bsts", "--", "sh", "-c",
+            "printf '\\033]0;own\\007'; sleep 1.5; exit 3", cwd=web)
+        read_until(stream, title("Web › Te?sts #2"))
+        self.stop(ahead)
+        read_until(stream, title("Web › Te?sts #1"))
+        self.stop(owner)
+        tail = read_until(stream, b"\x1b]0;own\x07")
+        self.assertIn(title("Web › Te?sts"), tail)
+        self.assertNotIn(b"\x1b]0;", self.finish(proc, stream))
+        self.assertEqual(proc.returncode, 3)
+
+    def test_run_title_stays_silent(self):
+        owner = self.hold("api", "build")
+        self.until(lambda: self.snapshot()["running"])
+        run = [CLI, "run", "--", "true"]
+        # Job control puts the run in a background process group.
+        background = ["sh", "-c", 'set -m; "$CLI" run -- true & wait']
+        jobs = [self.terminal(*run, PITLANE_NO_TITLE="1"),
+                self.terminal(*run, TERM="dumb"),
+                self.terminal(*background)]
+        self.until(lambda: len(self.snapshot()["waiting"]) == len(jobs))
+        time.sleep(1.2)  # Past the first refresh.
+        self.stop(owner)
+        for proc, stream in jobs:
+            output = self.finish(proc, stream)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn(b"acquired", output)
+            self.assertNotIn(b"\x1b]0;", output)
 
     def test_opposite_order(self):
         script = """

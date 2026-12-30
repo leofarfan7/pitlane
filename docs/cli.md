@@ -20,7 +20,7 @@ Runs `<command>` once its lane is free, the `default` lane unless `--lane` is gi
 
 A duration is a whole number with an optional unit: `ms`, `s` (the default), `m` or `h`, such as `90`, `250ms` or `5m`. The deadline uses a monotonic clock and starts when Pitlane starts. Initial queue inspection, registration, rechecks and handoff share one deadline. A busy queue lock also counts as busy for `--no-wait` and `--timeout 0`, even on an idle lane.
 
-The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds `PITLANE_LANE_FD` and `PITLANE_HELD_LANES`, described under [Nested runs](#nested-runs). The command also inherits two open descriptors, for the lane lock and the owner record. Pitlane writes nothing to the terminal when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr, or a `timed out` line. The `waiting` line appears once the run has its place in the queue.
+The command inherits the working directory, environment, stdin, stdout, stderr and terminal. Pitlane adds `PITLANE_LANE_FD` and `PITLANE_HELD_LANES`, described under [Nested runs](#nested-runs). The command also inherits two open descriptors, for the lane lock and the owner record. Pitlane writes nothing to the terminal when the lane is free. When it has to wait, it prints `waiting` and `acquired` lines to stderr, or a `timed out` line. The `waiting` line appears once the run has its place in the queue. On a terminal, a run that waits also sets the [title](#terminal-title).
 
 ### Exit status
 
@@ -87,7 +87,24 @@ Status is read-only. It never takes the lane, creates no files or directories, a
 pitlane watch [--lane <name>] [--interval <duration>]
 ```
 
-Shows the status view and refreshes it every second, or every `--interval`, until interrupted. On a terminal it redraws the screen in place. When stdout is redirected, it prints plain snapshots separated by blank lines, without escape sequences. Watch reads like `status` and exits 0 when its output is closed.
+Shows the status view and refreshes it every second, or every `--interval`, until interrupted. On a terminal it redraws the screen in place. When stdout is redirected, it prints plain snapshots separated by blank lines, without escape sequences. Watch reads like `status` and exits 0 when its output is closed. On a terminal it also sets the [title](#terminal-title).
+
+## Terminal title
+
+Terminals that show the title in their tabs, such as Warp, iTerm2 and Ghostty, show the lane at a glance:
+
+| Title | Meaning |
+| --- | --- |
+| `▞▞ Pitlane` | `watch`, and the lane is free |
+| `▞▞ Api › Build 01:42 +2` | `watch`, and `build` from the `api` directory is running with two waiters |
+| `▞▞ Web › Tests #2` | `run` is waiting, second in line |
+| `▞▞ Web › Tests` | `run` waited and now holds the lane |
+
+A lane other than `default` is added at the end, as in `▞▞ Pitlane · cpu`. An all-lowercase label or directory name is capitalized, and a directory name is cut to 16 characters. Titles hold nothing else from the command, so its arguments never appear. `status` and its JSON are unchanged.
+
+`run` leaves the title alone when the lane is free. After a wait it sets the title for the last time just before the command starts, so the command can set its own. Pitlane does not restore the previous title. Most shells set it again at the next prompt.
+
+Titles use the OSC 0 escape sequence, on stdout for `watch` and stderr for `run`. None is written if that stream is not a terminal, if Pitlane runs in the background, if `TERM` is `dumb`, or if `PITLANE_NO_TITLE` is set to a non-empty value.
 
 ## `pitlane doctor`
 

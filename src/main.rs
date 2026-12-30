@@ -5,6 +5,7 @@ mod record;
 mod status;
 mod supervise;
 mod sys;
+mod title;
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -272,9 +273,14 @@ fn wait_in_queue(
     lock: File,
     record: &Record,
     deadline: Option<Instant>,
+    title: &title::Waiting,
 ) -> io::Result<Waited> {
     let name = lane.to_string();
-    let announce = move || eprintln!("pitlane: waiting for the {name} lane");
+    let (title, title_dir, title_record) = (title.clone(), dir.to_path_buf(), record.clone());
+    let announce = move |seq| {
+        eprintln!("pitlane: waiting for the {name} lane");
+        title.start(&title_dir, &name, seq, &title_record);
+    };
     let Some(deadline) = deadline else {
         queue::wait(dir, lane, &lock, record, announce)?;
         return Ok(Waited::Acquired(lock));
@@ -324,9 +330,13 @@ fn run(args: RunArgs) -> ExitCode {
             return ExitCode::from(BUSY);
         }
         Ok((lane::Acquire::Busy(file), dir)) => {
-            match wait_in_queue(&dir, lane, file, &record, deadline) {
+            let title = title::Waiting::default();
+            let waited = wait_in_queue(&dir, lane, file, &record, deadline, &title);
+            title.stop();
+            match waited {
                 Ok(Waited::Acquired(file)) if deadline.is_none_or(|end| Instant::now() < end) => {
                     eprintln!("pitlane: acquired the {lane} lane");
+                    title::acquired(&record, lane);
                     (Some(file), dir)
                 }
                 Ok(_) => {
@@ -404,9 +414,15 @@ fn watch(lane: &str, interval: Duration) -> ExitCode {
             Ok(snapshot) => snapshot,
             Err(code) => return code,
         };
-        let view = status::text(&snapshot, record::now());
+        let now = record::now();
+        let view = status::text(&snapshot, now);
+        let title = if title::enabled(&io::stdout()) {
+            title::sequence(&title::watching(&snapshot, now))
+        } else {
+            String::new()
+        };
         let frame = match (terminal, first) {
-            (true, _) => format!("\x1b[H\x1b[2J{view}"),
+            (true, _) => format!("{title}\x1b[H\x1b[2J{view}"),
             (false, true) => view,
             (false, false) => format!("\n{view}"),
         };

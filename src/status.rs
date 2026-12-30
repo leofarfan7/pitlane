@@ -98,7 +98,7 @@ fn section(out: &mut String, rows: &[[String; 4]], widths: &[usize; 3]) {
 }
 
 /// Elapsed time as MM:SS, or H:MM:SS from one hour.
-fn clock(seconds: u64) -> String {
+pub fn clock(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
